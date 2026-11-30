@@ -43,13 +43,13 @@ async function drawPlanTab(){
     <p class="mute small" role="note" style="margin:10px 0 0">About ${calls[0]===calls[1]?calls[0]:calls[0]+" to "+calls[1]} AI calls, a few minutes each. They count against each AI's usage limit, Claude's included.</p>
     <div class="row2" style="margin-top:10px"><button class="go" id="pl-start" ${noAI||!f.reviewers.length||PL.busy?"disabled":""}>${ux?"Start the design review":"Start planning"}</button><span id="pl-msg" class="small" role="status"></span></div>
   </div>
-  <div id="pl-run"></div><div id="pl-past"></div>`;
+  <div id="pl-run"></div><div id="pl-history"></div><div id="pl-past"></div>`;
   box.querySelectorAll("[data-pk]").forEach(b=>b.onclick=()=>{readPlanForm();PL.kind=b.dataset.pk;drawPlanTab()});
   box.querySelectorAll("[name=pl-src]").forEach(r=>r.onchange=()=>{readPlanForm();drawPlanTab()});
   box.querySelectorAll("[data-rv]").forEach(c=>c.onchange=()=>{readPlanForm();drawPlanTab()});
   const dr=$("#pl-drafter"),rd=$("#pl-rounds");dr.onchange=()=>{readPlanForm();f.reviewers=null;drawPlanTab()};rd.onchange=()=>{readPlanForm();drawPlanTab()};
   $("#pl-start").onclick=startPlan;
-  drawRun();loadPast();
+  drawRun();loadHistory().then(drawHistory);loadPast();
 }
 function whenText(ts){const d=new Date(ts*1000),n=new Date(),hm=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===n.toDateString()?"Today "+hm:d.toLocaleDateString([],{day:"numeric",month:"short"})+" "+hm}
 function planCalls(n,r){return[1+n,1+r*n+(r-1)]}
@@ -79,6 +79,7 @@ async function refreshRun(){
   try{const r=await get("/api/council/status?run="+encodeURIComponent(PL.runId));if(r.ok){PL.run=r;if(!PL.doc&&r.final)PL.doc=r.final}}catch(e){}
   if(PL.doc&&PL.run&&!PL.docText||PL.docFor!==PL.doc+PL.runId)await loadDoc(PL.doc);
   drawRun();
+  await loadHistory();drawHistory();
 }
 async function loadDoc(name){
   PL.doc=name;PL.docFor=name+PL.runId;PL.docText="";
@@ -123,6 +124,92 @@ async function loadPast(){
   if(!r.ok||!r.runs.length)return;
   box.innerHTML=`<div class="card"><h2>Earlier runs</h2><ul>${r.runs.map(x=>`<li><button data-run="${esc(x.id)}" style="border:0;padding:2px 0;text-align:left;background:none;text-decoration:underline">${esc(whenText(x.started))}</button> <span class="mute small">${esc(PL_STATE[x.state]||x.state)}${x.outcome?" - "+esc(x.outcome.slice(0,90)):x.goal?": "+esc(x.goal):""}</span></li>`).join("")}</ul></div>`;
   box.querySelectorAll("[data-run]").forEach(b=>b.onclick=async()=>{PL.runId=b.dataset.run;PL.doc=null;PL.docText="";await refreshRun();if(PL.run&&PL.run.state==="running")pollRun();$("#pl-run").scrollIntoView({block:"start"})});
+}
+
+/* ------------------------------------------------------------ how the plan changed, round by round (reads the run's own documents; nothing is sent anywhere) */
+/* HIST-PURE-BEGIN */
+function parseDecisions(text){      // the lead's decisions.md: a table of | # | who | point | decision | reason |
+  const rows=[];
+  for(const line of String(text||"").split(/\r?\n/)){
+    if(!/^\s*\|/.test(line))continue;
+    const c=line.trim().replace(/^\||\|$/g,"").split("|").map(s=>s.trim());
+    if(c.length<4||c[0]==="#"||/^[-: ]+$/.test(c[0]))continue;
+    rows.push(c.length>=5?{n:c[0],who:c[1],point:c[2],decision:c[3],reason:c.slice(4).join(" | ")}:{n:c[0],who:"",point:c[1],decision:c[2],reason:c.slice(3).join(" | ")});
+  }
+  return rows;
+}
+function decisionKind(d){const u=String(d).toUpperCase();return/^ACCEPT/.test(u)?"accepted":/^REJECT/.test(u)?"rejected":/^DEFER/.test(u)?"deferred":"other"}
+function lineDiff(a,b){      // [[" "|"+"|"-", line], ...]; null when the two texts are too different to compare line by line
+  const x=String(a).split(/\r?\n/),y=String(b).split(/\r?\n/);
+  let s=0;while(s<x.length&&s<y.length&&x[s]===y[s])s++;
+  let e=0;while(e<x.length-s&&e<y.length-s&&x[x.length-1-e]===y[y.length-1-e])e++;
+  const xm=x.slice(s,x.length-e),ym=y.slice(s,y.length-e),n=xm.length,m=ym.length;
+  if(n*m>4e6)return null;
+  const w=m+1,L=new Uint16Array((n+1)*w);
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)L[i*w+j]=xm[i]===ym[j]?L[(i+1)*w+j+1]+1:Math.max(L[(i+1)*w+j],L[i*w+j+1]);
+  const ops=[];for(let i=0;i<s;i++)ops.push([" ",x[i]]);
+  let i=0,j=0;
+  while(i<n&&j<m){if(xm[i]===ym[j]){ops.push([" ",xm[i]]);i++;j++}else if(L[(i+1)*w+j]>=L[i*w+j+1])ops.push(["-",xm[i++]]);else ops.push(["+",ym[j++]])}
+  while(i<n)ops.push(["-",xm[i++]]);while(j<m)ops.push(["+",ym[j++]]);
+  for(let k=e;k>0;k--)ops.push([" ",x[x.length-k]]);
+  return ops;
+}
+function diffView(ops,context){      // only the changed lines with a little around them; long unchanged stretches become "… N unchanged lines"
+  const keep=new Array(ops.length).fill(false);
+  ops.forEach((o,i)=>{if(o[0]!==" ")for(let k=Math.max(0,i-context);k<=Math.min(ops.length-1,i+context);k++)keep[k]=true});
+  const out=[];let hidden=0;
+  ops.forEach((o,i)=>{if(keep[i]){if(hidden){out.push({gap:hidden});hidden=0}out.push({t:o[0],s:o[1]})}else hidden++});
+  if(hidden)out.push({gap:hidden});
+  return out;
+}
+/* HIST-PURE-END */
+PL.hist={runId:"",docs:{},sig:""};
+async function loadHistory(){
+  const r=PL.run;if(!r||!r.docs)return;
+  if(PL.hist.runId!==r.id)PL.hist={runId:r.id,docs:{},sig:""};
+  const last=Math.max(0,...(r.rounds||[]).map(x=>x.n)),running=r.state==="running";
+  const want=r.docs.filter(n=>{const m=/^rounds\/(\d+)\/(draft|decisions|review-[A-Za-z0-9._-]+)\.md$/.exec(n);return m&&(PL.hist.docs[n]===undefined||(running&&+m[1]>=last))});
+  await Promise.all(want.map(async n=>{try{const d=await get("/api/council/doc?run="+encodeURIComponent(r.id)+"&name="+encodeURIComponent(n));if(d.ok)PL.hist.docs[n]=d.text}catch(e){}}));
+}
+function drawHistory(){
+  const box=$("#pl-history");if(!box)return;const r=PL.run,H=PL.hist.docs;
+  if(!r||!(r.rounds||[]).length||!Object.keys(H).length){box.innerHTML="";PL.hist.sig="";return}
+  const sig=[r.id,r.state,...Object.keys(H).sort().map(k=>k+":"+H[k].length)].join("|");
+  if(sig===PL.hist.sig)return;PL.hist.sig=sig;      // redrawing would close the sections you opened
+  const ux=r.kind==="ux",lines=t=>t?t.split(/\r?\n/).length:0,kb=t=>Math.max(1,Math.round(t.length/1024));
+  const naming=id=>({claude:"Claude",codex:"Codex",copilot:"GitHub Copilot",opencode:"OpenCode"}[id]||id);
+  const badge={accepted:'<span class="ok">accepted</span>',rejected:'<span class="bad">rejected</span>',deferred:'<span class="warnc">deferred</span>',other:'<span class="mute">noted</span>'};
+  const rounds=(r.rounds||[]).map(rd=>{
+    const n=rd.n,draft=H["rounds/"+n+"/draft.md"],prev=n>1?H["rounds/"+(n-1)+"/draft.md"]:null,dec=H["rounds/"+n+"/decisions.md"];
+    let h='<div class="histround"><h3>Round '+n+'</h3>';
+    if(n===1){
+      h+=draft?'<p>The first '+(ux?"findings":"plan")+' ('+lines(draft)+' lines, '+kb(draft)+' KB). <button data-doc="rounds/1/draft.md">Read it</button></p>':'<p class="mute">The first draft is being written…</p>';
+    }else{
+      const rows=dec?parseDecisions(dec):[];
+      if(rows.length){
+        const cnt={accepted:0,rejected:0,deferred:0,other:0};rows.forEach(x=>cnt[decisionKind(x.decision)]++);
+        h+='<p><b>The lead answered the reviewers of round '+(n-1)+':</b> '+cnt.accepted+' accepted, '+cnt.rejected+' rejected'+(cnt.deferred?", "+cnt.deferred+" left for you":"")+(cnt.other?", "+cnt.other+" noted":"")+' (of '+rows.length+' points).</p>'
+          +'<ul class="histdec">'+rows.map(x=>'<li><span class="who">'+esc(x.who?naming(x.who):"")+'</span> '+badge[decisionKind(x.decision)]+' <span class="point">'+esc(x.point)+'</span><div class="mute small">'+esc(x.reason)+'</div></li>').join("")+'</ul>';
+      }else if(dec)h+='<p class="mute">The lead\'s answers to the reviewers (not in a table):</p><pre class="doc" tabindex="0" aria-label="Decisions, round '+n+'">'+esc(dec)+'</pre>';
+      if(draft&&prev){
+        const ops=lineDiff(prev,draft);
+        if(!ops)h+='<p class="mute">The '+(ux?"findings":"plan")+' was rewritten too much to compare line by line. <button data-doc="rounds/'+n+'/draft.md">Read round '+n+'</button></p>';
+        else{
+          const add=ops.filter(o=>o[0]==="+").length,del=ops.filter(o=>o[0]==="-").length;
+          h+='<details><summary>What changed in the '+(ux?"findings":"plan")+': '+add+' lines added, '+del+' removed <span class="mute small">(round '+(n-1)+' to round '+n+')</span></summary><div class="diff" role="group" aria-label="Changes from round '+(n-1)+' to round '+n+'">'
+            +(add||del?diffView(ops,1).map(v=>v.gap?'<div class="dl gap">… '+v.gap+' unchanged line'+(v.gap===1?"":"s")+'</div>':'<div class="dl '+(v.t==="+"?"add":v.t==="-"?"del":"")+'"><span aria-hidden="true">'+(v.t==="+"?"+ ":v.t==="-"?"− ":"  ")+'</span>'+(v.t==="+"?'<span class="sr">added: </span>':v.t==="-"?'<span class="sr">removed: </span>':"")+esc(v.s)+'</div>').join(""):'<div class="dl gap">No change.</div>')
+            +'</div></details>';
+        }
+      }
+    }
+    const reviews=Object.keys(H).filter(k=>k.startsWith("rounds/"+n+"/review-")).sort();
+    if(reviews.length)h+='<div class="mute small" style="margin-top:6px">What the reviewers said about round '+n+':</div>'+reviews.map(k=>{
+      const who=k.replace(/^.*review-/,"").replace(/\.md$/,""),rv=(rd.reviews||[]).find(v=>v.provider===who),t=rv&&rv.state==="done"?(rv.verdict==="APPROVE"?"approves":"wants "+(rv.points||"some")+" change"+(rv.points===1?"":"s")):"";
+      return'<details><summary>'+esc(naming(who))+(t?' <span class="mute small">'+esc(t)+'</span>':"")+'</summary><pre class="doc" tabindex="0" aria-label="Review by '+esc(naming(who))+', round '+n+'">'+esc(H[k])+'</pre></details>'}).join("");
+    return h+'</div>';
+  }).join("");
+  box.innerHTML='<div class="card"><h2 style="margin-top:0">How this '+(ux?"review":"plan")+' changed</h2><p class="mute small" style="margin:0 0 6px">Every round, in order: what the AI wrote, what the reviewers asked for, what the lead accepted or rejected, and the lines that changed because of it. The result is under "'+(ux?"Final findings":"Final plan")+'" above.</p>'+rounds+'</div>';
+  box.querySelectorAll("[data-doc]").forEach(b=>b.onclick=async()=>{await loadDoc(b.dataset.doc);drawRun();$("#pl-run").scrollIntoView({block:"start"})});
 }
 
 /* ------------------------------------------------------------ what the page measures about itself, for the design review */
