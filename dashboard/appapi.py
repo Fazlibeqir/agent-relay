@@ -788,6 +788,23 @@ def stop_relay(relay):
     return {"ok": not left, "killed": tree, "left": left}
 
 
+def _test_command(relay):
+    """The project's test command: relay.project.json, or the last 'test command:' line the relay logged."""
+    r = pathlib.Path(relay)
+    try:
+        command = json.loads((r / "relay.project.json").read_text(encoding="utf-8-sig")).get("testCommand", "")
+        if command: return str(command)
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(r / "relay.log", "rb") as fh:
+            fh.seek(0, 2); fh.seek(max(0, fh.tell() - 300_000))
+            found = re.findall(r"^\[[^\]]+\] test command: (.+)$", fh.read().decode("utf-8", "replace"), re.M)
+        return found[-1].strip() if found else ""
+    except OSError:
+        return ""
+
+
 def skip_baseline(relay):
     """Skip the baseline test run that is going on right now: leave the relay a note (.relay/skip-baseline) and end the test run it started.
 
@@ -800,9 +817,20 @@ def skip_baseline(relay):
         return {"ok": False, "killed": [], "error": "The relay is not running."}
     rows = osops.process_table()
     suites = [p for p in tree if p in rows and rows[p]["name"].lower().split(".")[0] == "timeout"]
+    extra = []
+    if not suites:
+        # On Windows the `bash` between the relay and its test run has often exited, so the test run is no longer linked to the relay by parent id. Find
+        # it by its command line instead: the relay starts it as `timeout ... bash -c "<the test command>"`.
+        command = " ".join(_test_command(r).split())
+        if command:
+            matching = [x for x in rows.values() if command in " ".join(x["cmd"].split())]
+            suites = [x["pid"] for x in matching if x["name"].lower().split(".")[0] == "timeout"]
+            if len(suites) > 1:
+                return {"ok": False, "killed": [], "error": "More than one test run is going, so I will not guess which is this relay's. Stop the relay instead."}
+            extra = [x["pid"] for x in matching if x["pid"] != os.getpid()]
     if not suites:
         return {"ok": False, "killed": [], "error": "The baseline test run is not running right now."}
-    doomed, frontier = set(suites), list(suites)
+    doomed, frontier = set(suites) | set(extra), list(suites) + extra
     while frontier:
         cur = frontier.pop()
         for p in rows.values():
@@ -1000,7 +1028,7 @@ def next_tasks(project, n=5):
     for t in todo[:n]:
         out.append({"id": t["id"], "title": re.sub(r"^T\d+[a-z]?\s*[-\u2014]\s*", "", t["title"]), "completion": t["completion"], "rec": t["rec"], "current": t["id"] == current})
     return {"next": out, "current": current, "todoCount": len(todo), "total": len(tasks), "doneCount": sum(1 for t in tasks if t["state"] == "done"),
-            "waitingCount": sum(1 for t in tasks if t["state"] == "owner" or t["id"] in parked)}
+            "waitingCount": sum(1 for t in tasks if (t["state"] == "owner" or t["id"] in parked) and not t.get("approved"))}      # a task you approved no longer waits, even while the relay still lists it
 
 
 # ---------------------------------------------------------------- the person's actions on a task (task-file projects only)
