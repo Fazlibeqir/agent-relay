@@ -21,7 +21,7 @@ def unblock_download():
             except OSError: pass
 
 
-import osops, server
+import about, appmenu, appapi, osops, server
 
 ASSETS = base / "assets"
 SPLASH = """<!doctype html><meta charset="utf-8"><title>Agent Relay</title>
@@ -78,6 +78,8 @@ def run_window(url):
         open_kind = fd.OPEN if fd else webview.OPEN_DIALOG
         page = {"url": url} if windows else {"html": splash_html()}
         window = webview.create_window("Agent Relay", **page, width=1240, height=880, min_size=(980, 640), text_select=True, background_color="#0b0f14")
+        try: menu = appmenu.build(window, appapi.APPDATA)
+        except Exception: menu = []                         # no menu is better than no window
         pick = lambda kind: (lambda title: (lambda r: r[0] if r else "")(window.create_file_dialog(kind)))
         osops.DIALOGS["folder"] = pick(folder_kind); osops.DIALOGS["file"] = pick(open_kind)
         server.Handler.on_quit = window.destroy                # the in-page "Quit app" button closes the window
@@ -121,11 +123,11 @@ def run_window(url):
                     timed_out.set()
                     window.destroy()
 
-            webview.start(check_load, gui="edgechromium")
+            webview.start(check_load, gui="edgechromium", menu=menu)
             if timed_out.is_set():
                 raise RuntimeError("The native WebView2 window did not load the dashboard within 30 seconds.")
         else:
-            try: webview.start(load, window, gui="qt", icon=icon)               # Linux: the bundled Qt web engine
+            try: webview.start(load, window, gui="qt", icon=icon, menu=menu)               # Linux: the bundled Qt web engine
             except Exception: webview.start(load, window)
         return True
     except Exception as error:

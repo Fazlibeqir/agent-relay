@@ -79,6 +79,8 @@ They are built by a GitHub Actions workflow (`.github/workflows/release.yml`) th
 | | Windows | Linux |
 |---|---|---|
 | From source | `Run AgentRelay.cmd` | `./run-app.sh` |
+
+**Window menu and version.** The window has a File, View and Help menu (switch project, open the data folder, jump to a tab, reload, full screen, links to the project page and release notes, and **About**). The version shows next to the title and in Help > About: a release build writes it from its tag, a source checkout reports `git describe`. The menu bar is in the Windows app and the bundled Linux Qt app; the GTK window used by `./run-app.sh` from source has none.
 | Packaged app | `build-app.ps1` makes `dist\AgentRelay\AgentRelay.exe` and a zip | `./build-app.sh` makes `dist/AgentRelay/` (run it on a Linux machine) |
 
 The Linux source launcher uses a GTK desktop window with an embedded WebKitGTK view and native file and folder pickers. On Fedora, install the desktop libraries if needed:

@@ -17,15 +17,20 @@ $signature = Get-AuthenticodeSignature -LiteralPath $bootstrapper
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)CN=Microsoft Corporation(,|$)') {
 	throw "Microsoft WebView2 bootstrapper signature verification failed"
 }
+if (-not (Test-Path "$Kit\VERSION")) {   # the release build writes it from the tag; a local build uses git, else 'dev'
+	$v = (git describe --tags --always --dirty 2>$null)
+	if (-not $v) { $v = 'dev' }
+	Set-Content -LiteralPath "$Kit\VERSION" -Value $v.Trim().TrimStart('v') -Encoding ascii
+}
 if (Test-Path dist\AgentRelay) { Remove-Item dist\AgentRelay -Recurse -Force }
 & $venv -m PyInstaller --noconfirm --onedir --noconsole --name AgentRelay --icon "$Kit\assets\agent-relay.ico" `
 	--distpath dist --workpath .build\work --specpath .build `
 	--paths dashboard `
 	--add-data "$Kit\dashboard\index.html;." --add-data "$Kit\dashboard\providers.json;." --add-data "$Kit\dashboard\review.js;." `
-	--add-data "$Kit\dashboard\dialogs.js;." --add-data "$Kit\dashboard\dialogs.css;." --add-data "$Kit\dashboard\phone.html;." --add-data "$Kit\dashboard\council.js;." `
+	--add-data "$Kit\dashboard\dialogs.js;." --add-data "$Kit\dashboard\dialogs.css;." --add-data "$Kit\dashboard\phone.html;." --add-data "$Kit\dashboard\council.js;." --add-data "$Kit\VERSION;." `
 	--add-data "$bootstrapper;." `
 	--add-data "$Kit\template;template" --add-data "$Kit\relay.settings.example.json;." --add-data "$Kit\assets;assets" `
-	--hidden-import appapi --hidden-import osops --hidden-import planner --hidden-import customai --hidden-import existing --hidden-import digest --hidden-import phone --hidden-import copilot_usage --hidden-import segno --collect-data tzdata `
+	--hidden-import appapi --hidden-import about --hidden-import appmenu --hidden-import osops --hidden-import planner --hidden-import customai --hidden-import existing --hidden-import digest --hidden-import phone --hidden-import copilot_usage --hidden-import segno --collect-data tzdata `
 	--collect-all webview `
 	agent_relay_app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
