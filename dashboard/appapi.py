@@ -788,6 +788,31 @@ def stop_relay(relay):
     return {"ok": not left, "killed": tree, "left": left}
 
 
+def skip_baseline(relay):
+    """Skip the baseline test run that is going on right now: leave the relay a note (.relay/skip-baseline) and end the test run it started.
+
+    The relay reads the note when the test run ends, logs the skip and goes on; it never records a pass, so the full suite is still due. Only the test run
+    is ended (the `timeout` process the relay started for it and everything below it), never the relay itself. The caller checks that the baseline is the
+    current phase, because builders run under `timeout` too."""
+    r = pathlib.Path(relay)
+    tree, roots = relay_tree(r)
+    if not roots:
+        return {"ok": False, "killed": [], "error": "The relay is not running."}
+    rows = osops.process_table()
+    suites = [p for p in tree if p in rows and rows[p]["name"].lower().split(".")[0] == "timeout"]
+    if not suites:
+        return {"ok": False, "killed": [], "error": "The baseline test run is not running right now."}
+    doomed, frontier = set(suites), list(suites)
+    while frontier:
+        cur = frontier.pop()
+        for p in rows.values():
+            if p["ppid"] == cur and p["pid"] not in doomed: doomed.add(p["pid"]); frontier.append(p["pid"])
+    (r / ".relay").mkdir(exist_ok=True)
+    (r / ".relay" / "skip-baseline").write_text("skip", encoding="ascii")        # first: the relay checks for it the moment the test run ends
+    for pid in sorted(doomed, reverse=True): osops.kill_pid(pid)
+    return {"ok": True, "killed": sorted(doomed)}
+
+
 def runtime_for(relay):
     import importlib.util
     spec = importlib.util.spec_from_file_location("relay_runtime", TEMPLATE / "relay-runtime.py")

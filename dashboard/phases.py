@@ -79,6 +79,7 @@ def observations(events, kind_of):
             if base is not None and not flake and t - base >= 30: add("BASELINE", t - base)
             base = None
         elif k == "STOPPED": base = suite = None
+        elif k == "BASELINE_SKIP": base = None            # ended early by the owner: not a duration to learn from
         elif k == "DISPATCH":
             if disp is None or t - disp_last > 120: disp = t
             disp_last = t
