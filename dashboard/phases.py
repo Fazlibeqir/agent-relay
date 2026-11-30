@@ -136,6 +136,22 @@ def build_estimate(obs, est, provider=None, lane_providers=None):
     return None, None
 
 
+def lane_progress(lanes, clock, obs, now, fallback_start):
+    """One row per lane of a parallel round: how long its builder has run (or took), and how long that builder usually takes, from its own past lanes.
+    The round's bar still waits for the slowest lane; this shows which lane that is and which are already finished."""
+    rows = []
+    for lane in lanes:
+        c = clock.get(lane["task"]) or {}
+        start, end = c.get("start", fallback_start), c.get("end")
+        s = stats(obs.get("PLANE:" + lane["provider"].lower(), []))
+        row = {"task": lane["task"], "provider": lane["provider"], "elapsed": (end or now) - start, "done": end is not None, "samples": s["n"] if s else 0}
+        if s:
+            row["expected"] = s["median"]
+            if s["n"] >= 3: row["low"], row["high"] = s["low"], s["high"]
+        rows.append(row)
+    return rows
+
+
 def count_checks(relay, since):
     """(number of "[checks]" lines the current test run has printed, the last one). 0 when the log is older than this run."""
     path = pathlib.Path(relay) / "relay-tests.log"
