@@ -59,7 +59,7 @@ class Wiring(unittest.TestCase):
     def test_the_page_and_the_kit_script_have_it(self):
         page = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
         self.assertIn("/api/relay/skip-baseline", page)
-        self.assertIn('id="skipbase"', page)
+        self.assertIn("id=\"skipbase\"", page)
         self.assertIn("/api/relay/skip-baseline", (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8"))
         script = (ROOT / "template" / "relay-files.sh").read_text(encoding="utf-8")
         self.assertGreaterEqual(script.count(".relay/skip-baseline"), 3)

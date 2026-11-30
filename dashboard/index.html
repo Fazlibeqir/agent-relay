@@ -115,11 +115,11 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
   <div id="reqbox"></div>
 
   <div id="tab-overview">
-    <div class="card" style="margin-bottom:10px"><h2>Now</h2><div id="now">Loading project…</div><ul id="next" class="chips"></ul>
+    <div class="card" style="margin-bottom:10px"><div class="row2" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">Now</h2><span class="row2" id="nowactions"><button id="skipbase" hidden title="Skip the baseline test run. The first round runs the full suite instead.">Skip baseline</button><button id="ov-start" hidden class="go">Start relay</button><button id="ov-stop" hidden>Stop relay</button></span></div><div id="now">Loading project…</div><ul id="next" class="chips"></ul>
       <div id="modebox" class="row2" style="margin-top:10px" hidden><b class="small">Work mode</b>
         <button class="chip" id="mode-serial" data-mode="serial" aria-pressed="true" title="Build one task, test it, review it, then the next">One task at a time</button><button class="chip" id="mode-parallel" data-mode="parallel" aria-pressed="false" title="Several AIs build different tasks at the same time; the primary AI plans and reviews">In parallel</button>
         <span id="mode-note" class="mute small" role="status"></span></div>
-      <div class="row2" style="margin-top:10px"><button id="ov-start" hidden class="go">Start relay</button><button id="ov-stop" hidden>Stop relay</button><button id="workspace-add" hidden>Add a task</button><button id="workspace-plan" hidden>Plan with AI</button><button id="workspace-configure" hidden>Configure local runner</button></div>
+      <div class="row2" style="margin-top:10px"><button id="workspace-add" hidden>Add a task</button><button id="workspace-plan" hidden>Plan with AI</button><button id="workspace-configure" hidden>Configure local runner</button></div>
     </div>
     <details class="technical-details" open><summary>Technical details</summary>
       <div class="aigrid" id="providers"></div>
@@ -917,7 +917,6 @@ function render(s){
           return`<li>${who}: ${st}</li>`}).join("")+`</ul>`}
       if(s.roundDoneIn!=null)n+=`<div class="mute">round done in about ${fmt(s.roundDoneIn-(Date.now()/1000-off-s.now))}${s.lanesLeft?" (then "+s.lanesLeft+" more "+(s.lanesLeft>1?"lanes":"lane")+" to test and review)":""}</div>`;
       if(ph.quiet)n+=`<div class="warnc">No test output for ${fmt(ph.quiet)}. A test may be stuck${ph.checks&&ph.checks.label?" at "+esc(ph.checks.label):""}.</div>`;
-      if(ph.kind==="BASELINE")n+=`<div class="row2" style="margin-top:8px"><button id="skipbase" title="Skip the baseline test run. The first round runs the full suite instead.">Skip baseline</button></div>`;
       if(ph.checks&&ph.checks.done)n+=`<div class="mute">check ${ph.checks.done}${ph.checks.total?" of about "+ph.checks.total:""}: ${esc(ph.checks.label||"")}</div>`;
       else if(ph.kind==="SUITE"&&s.testCheck.count)n+=`<div class="mute">check ${s.testCheck.count}: ${esc(s.testCheck.label)}</div>`}
   }else n=s.alive?"starting…":"The relay is not running. Press Start.";
@@ -927,7 +926,8 @@ function render(s){
     n=`<div class="big">${WZ.project.taskCount} saved tasks</div><div class="mute">${esc(WZ.project.startError)}</div>`;
   }
   $("#now").innerHTML=n;
-  {const sb=$("#skipbase");if(sb)sb.onclick=skipBaseline;const f=document.querySelector(".pbar>i[data-to]");
+  $("#skipbase").hidden=!(s.alive&&ph&&ph.kind==="BASELINE");
+  {const f=document.querySelector(".pbar>i[data-to]");
     if(f){void f.offsetWidth;f.style.transition="width 3s linear";f.style.width=f.dataset.to+"%"}}
   $("#providers").innerHTML=s.providers.map(p=>{
     const l=p.live||{},run=l.running,w=(p.usage&&p.usage.windows)||[];
@@ -1134,7 +1134,7 @@ $("#workspace-configure").onclick=async()=>{
 $("#btnstop").onclick=async()=>{if(!await RelayDialog.ask({heading:"Stop Relay?",detail:"Your work stays in the project.",action:"Stop Relay"}))return;
   const r=await post("/api/relay/stop");RelayDialog.show(r.ok?"Relay stopped.":(r.error||"Some processes are still running: "+(r.left||[]).join(", ")),!r.ok);setTimeout(tick,1500)};
 $("#ov-start").onclick=()=>$("#btnstart").onclick();
-$("#ov-stop").onclick=()=>$("#btnstop").onclick();
+$("#ov-stop").onclick=()=>$("#btnstop").onclick();$("#skipbase").onclick=skipBaseline;
 $("#btnnew").onclick=async()=>{if(!await RelayDialog.ask({heading:"Switch projects?",detail:"Your tasks are saved. Any active Relay worker keeps running.",action:"Switch projects"}))return;
   await post("/api/project/forget");MODE="setup";STEP=2;JOB=null;FORM={name:"",idea:"",stack:"",root:FORM.root,host:"local",remote:false,prov:FORM.prov,model:"",effort:"",mode:"new",existPath:"",taskMode:"none",taskPath:"",taskText:"",goal:""};WZ=await get("/api/wizard");apply()};
 fetch("/api/about").then(r=>r.json()).then(a=>{const b=$("#btnabout");b.textContent="v"+a.version;b.setAttribute("aria-label","About Agent Relay, version "+a.version)}).catch(()=>{});$("#btnabout").onclick=showAbout;
