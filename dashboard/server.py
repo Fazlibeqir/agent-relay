@@ -329,6 +329,12 @@ def build_state(relay, providers):
         m = re.search(r"(T\d+[a-z]?): (\w+) builds in its own worktree", e["msg"])
         if m: lanes.append({"task": m.group(1), "provider": m.group(2)})
     state["lanes"] = lanes
+    lane_clock = {}     # task -> when its builder started and (once it committed) finished, for the per-lane estimate
+    for e in (run[plan_at:] if plan_at >= 0 else []):
+        m = phases.LANE_START.search(e["msg"])
+        if m: lane_clock[m.group(1)] = {"start": e["t"], "end": None}
+        m = phases.LANE_DONE.match(e["msg"])
+        if m and m.group(1) in lane_clock and lane_clock[m.group(1)]["end"] is None: lane_clock[m.group(1)]["end"] = e["t"]
     state["mode"] = read_settings(relay).get("mode", "serial")
     pm = {"BASELINE": ("Baseline test suite", "BASELINE"), "DISPATCH": ("Choosing the next task", "DISPATCH"), "BUILD": ("Building", "BUILD"),
           "MERGE": ("Merging the builders' work", "MERGE"), "SUITE": ("Full test suite", "SUITE"), "REVIEW": ("Reviewing", "REVIEW")}
@@ -354,6 +360,7 @@ def build_state(relay, providers):
             state["phase"] = {"kind": k, "label": label, "since": since, "elapsed": elapsed, "estimate": expected, "remaining": remaining, "basis": basis,
                               "samples": sp["n"] if sp else 0}
             if sp and sp["n"] >= 3: state["phase"]["low"], state["phase"]["high"] = sp["low"], sp["high"]
+            if k == "BUILD" and len(lanes) > 1: state["phase"]["lanes"] = phases.lane_progress(lanes, lane_clock, obs, now, since)
             if checks: state["phase"]["checks"] = checks
             if quiet >= phases.QUIET_AFTER: state["phase"]["quiet"] = quiet
         elif k == "LIMIT" and alive:

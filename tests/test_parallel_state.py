@@ -58,6 +58,45 @@ class ParallelDashboardState(unittest.TestCase):
                   (190, "round 2 — T05: copilot builds in its own worktree")])
         self.assertEqual(server.build_state(self.relay, [])["lanes"], [{"task": "T05", "provider": "copilot"}])
 
+    def test_each_lane_shows_its_own_time_and_its_own_builders_usual_time(self):
+        lines = [(9000, "relay started on branch agent-run")]
+        for i in range(3):      # three earlier rounds: codex took 10 minutes, copilot 5, in each
+            base = 8000 - i * 1500
+            lines += [(base, "round %d — T%02d: codex builds in its own worktree" % (i + 1, i * 2 + 1)),
+                      (base, "round %d — T%02d: copilot builds in its own worktree" % (i + 1, i * 2 + 2)),
+                      (base - 300, "[T%02d] committed for Copilot: abc1234 x (1 files)" % (i * 2 + 2)),
+                      (base - 600, "[T%02d] committed for Codex: def5678 x (1 files)" % (i * 2 + 1))]
+        lines += [(1800, "round 4 — parallel mode: the dispatcher plans a round for codex copilot"),
+                  (1500, "round 4 — T20: codex builds in its own worktree"),
+                  (1500, "round 4 — T21: copilot builds in its own worktree"),
+                  (1000, "[T21] committed for Copilot: aaa1111 y (1 files)")]
+        self.log(sorted(lines, key=lambda x: -x[0]))
+        (self.relay / "relay.settings.json").write_text(json.dumps({"mode": "parallel"}))
+        state = server.build_state(self.relay, [])
+        self.assertEqual(state["phase"]["kind"], "BUILD")
+        self.assertEqual(state["lanes"], [{"task": "T20", "provider": "codex"}, {"task": "T21", "provider": "copilot"}])
+        rows = {r["task"]: r for r in state["phase"]["lanes"]}
+        self.assertTrue(rows["T21"]["done"])
+        self.assertAlmostEqual(rows["T21"]["elapsed"], 500, delta=5)
+        self.assertEqual(rows["T21"]["expected"], 300)
+        self.assertFalse(rows["T20"]["done"])
+        self.assertAlmostEqual(rows["T20"]["elapsed"], 1500, delta=5)
+        self.assertEqual(rows["T20"]["expected"], 600)
+        self.assertEqual((rows["T20"]["samples"], rows["T20"]["low"], rows["T20"]["high"]), (3, 600, 600))
+        self.assertEqual(state["phase"]["estimate"], 600)      # the round's own bar still waits for the slowest lane
+
+    def test_a_lane_with_no_history_has_no_estimate_and_a_serial_round_has_no_lane_rows(self):
+        self.log([(300, "relay started on branch agent-run"),
+                  (120, "round 1 — parallel mode: the dispatcher plans a round for codex copilot"),
+                  (100, "round 1 — T01: codex builds in its own worktree"),
+                  (100, "round 1 — T02: copilot builds in its own worktree")])
+        (self.relay / "relay.settings.json").write_text(json.dumps({"mode": "parallel"}))
+        rows = server.build_state(self.relay, [])["phase"]["lanes"]
+        self.assertEqual([("T01", 0), ("T02", 0)], [(r["task"], r["samples"]) for r in rows])
+        self.assertTrue(all("expected" not in r and not r["done"] for r in rows))
+        self.log([(300, "relay started on branch agent-run"), (100, "round 1 — T01 — Title — Codex building")])
+        self.assertNotIn("lanes", server.build_state(self.relay, [])["phase"])
+
 
 class ModeSwitch(unittest.TestCase):
     def setUp(self):
