@@ -269,10 +269,19 @@ log "agents: Claude ${CLAUDE_MODEL:-$S_DISPATCHER_MODEL}, effort ${CLAUDE_EFFORT
 log "relay started on branch $BRANCH (task files; test command: ${TEST_CMD:-none})"
 if [ "$RESUME_PHASE" = idle ] && [ -n "$TEST_CMD" ] && python relay-pick.py done T00 . ; then
   log "test command: $TEST_CMD"
-  log "running baseline test suite (about a few minutes)"
-  timeout --kill-after=60 3600 bash -c "$TEST_CMD" > "$TEST_LOG" 2>&1; base_rc=$?
-  if [ "$base_rc" -ne 0 ]; then log "baseline tests FAIL on $BRANCH — fix them first. Reviews are meaningless on a red baseline."; tail -n 15 "$TEST_LOG" | tee -a "$LOG" >/dev/null; exit 1; fi
-  log "baseline tests pass"
+  # The owner can skip the baseline: the app's "Skip baseline" button writes .relay/skip-baseline (before the start, or while it runs, and then ends the test run).
+  if [ -f .relay/skip-baseline ]; then
+    rm -f .relay/skip-baseline; log "baseline skipped: you chose to skip it"
+  else
+    log "running baseline test suite (about a few minutes)"
+    timeout --kill-after=60 3600 bash -c "$TEST_CMD" > "$TEST_LOG" 2>&1; base_rc=$?
+    if [ -f .relay/skip-baseline ]; then
+      rm -f .relay/skip-baseline; log "baseline skipped: you chose to skip it"
+    else
+      if [ "$base_rc" -ne 0 ]; then log "baseline tests FAIL on $BRANCH — fix them first. Reviews are meaningless on a red baseline."; tail -n 15 "$TEST_LOG" | tee -a "$LOG" >/dev/null; exit 1; fi
+      log "baseline tests pass"
+    fi
+  fi
 elif [ "$RESUME_PHASE" = idle ]; then
   log "baseline skipped: T00 (the project skeleton and the test command) is not done yet"
 fi

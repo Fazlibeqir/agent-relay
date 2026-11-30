@@ -27,7 +27,7 @@ LOG_LINE = re.compile(r"^\[(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)\] (.*)$")
 
 
 def kind_of(m):
-    for pat, k in ((r"^running baseline test suite", "BASELINE"), (r"^baseline tests pass", "BASELINE_OK"), (r"^baseline tests FAIL", "STOPPED"),
+    for pat, k in ((r"^running baseline test suite", "BASELINE"), (r"^baseline tests pass", "BASELINE_OK"), (r"^baseline tests FAIL", "STOPPED"), (r"^baseline skipped: you chose", "BASELINE_SKIP"),
                    (r"all builders done after \d+s", "MERGE"),
                    (r"choosing next task|^role dispatcher running|parallel mode: the dispatcher plans", "DISPATCH"), (r"(Codex|builder) building|builds in its own worktree", "BUILD"),
                    (r"(made|merged) \d+ commit\(s\)[^;]*; running the full suite", "SUITE"), (r"Claude reviewing|reviewing", "REVIEW"),
@@ -981,6 +981,10 @@ class Handler(BaseHTTPRequestHandler):
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
+            if path == "/api/relay/skip-baseline":
+                phase = (build_state(Handler.relay, self.providers + custom_cards(Handler.relay)).get("phase") or {}).get("kind")
+                if phase != "BASELINE": return reply({"ok": False, "error": "The baseline is not running right now."})      # builders run under `timeout` too
+                return reply(appapi.skip_baseline(Handler.relay))
             if path == "/api/worktrees/create":
                 if need_project(): return
                 return reply(appapi.create_worktree(Handler.relay))

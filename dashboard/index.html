@@ -901,6 +901,7 @@ function render(s){
           return`<li>${who}: ${st}</li>`}).join("")+`</ul>`}
       if(s.roundDoneIn!=null)n+=`<div class="mute">round done in about ${fmt(s.roundDoneIn-(Date.now()/1000-off-s.now))}${s.lanesLeft?" (then "+s.lanesLeft+" more "+(s.lanesLeft>1?"lanes":"lane")+" to test and review)":""}</div>`;
       if(ph.quiet)n+=`<div class="warnc">No test output for ${fmt(ph.quiet)}. A test may be stuck${ph.checks&&ph.checks.label?" at "+esc(ph.checks.label):""}.</div>`;
+      if(ph.kind==="BASELINE")n+=`<div class="row2" style="margin-top:8px"><button id="skipbase" title="Skip the baseline test run. The first round runs the full suite instead.">Skip baseline</button></div>`;
       if(ph.checks&&ph.checks.done)n+=`<div class="mute">check ${ph.checks.done}${ph.checks.total?" of about "+ph.checks.total:""}: ${esc(ph.checks.label||"")}</div>`;
       else if(ph.kind==="SUITE"&&s.testCheck.count)n+=`<div class="mute">check ${s.testCheck.count}: ${esc(s.testCheck.label)}</div>`}
   }else n=s.alive?"starting…":"The relay is not running. Press Start.";
@@ -910,6 +911,7 @@ function render(s){
     n=`<div class="big">${WZ.project.taskCount} saved tasks</div><div class="mute">${esc(WZ.project.startError)}</div>`;
   }
   $("#now").innerHTML=n;
+  {const sb=$("#skipbase");if(sb)sb.onclick=skipBaseline}
   $("#providers").innerHTML=s.providers.map(p=>{
     const l=p.live||{},run=l.running,w=(p.usage&&p.usage.windows)||[];
     const urows=w.map(x=>{const left=x.resetsAt?x.resetsAt-Date.now()/1000:null;return `<div class="urow" title="${esc(x.label)}${x.detail?" · "+esc(x.detail):""}${left>0?" · resets in "+fmt(left):""}"><span>${esc(x.label)}</span>${bar(x.usedPercent)}<b>${Math.round(x.usedPercent)}%</b></div>`}).join("");
@@ -1017,6 +1019,9 @@ function fillRole(r,keepModel,keepEffort){
   if(!ef.length){const current=copilotUsesDefaultEffort(prov,ms.value)?"":keepEffort;es.innerHTML=current?selOpts([{id:current,label:current}],current):"<option value=''>default</option>";es.disabled=!current;return}
   const autoE=isBuilder?'<option value="auto">auto (follow each task)</option>':"";
   es.innerHTML=selOpts(ef.map(x=>({id:x,label:x})),keepEffort,autoE);if(keepEffort==="auto"&&autoE)es.value="auto"}
+async function skipBaseline(){
+  if(!await RelayDialog.ask({heading:"Skip the baseline test run?",detail:"The relay goes straight on. Nothing is marked as passed, so the first round runs the full suite instead.",action:"Skip baseline"}))return;
+  const r=await post("/api/relay/skip-baseline");if(!r.ok)RelayDialog.show(r.error||"Could not skip it.",true);setTimeout(tick,1500)}
 async function showAbout(){
   let a={};try{a=await (await fetch("/api/about")).json()}catch(e){}
   await RelayDialog.ask({heading:"Agent Relay",detail:"Version "+(a.version||"unknown")+"\nPython "+(a.python||"?")+" on "+(a.platform||"?")+"\n"+(a.repo||""),action:"Close",hideCancel:true});
