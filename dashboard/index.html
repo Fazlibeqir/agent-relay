@@ -19,7 +19,7 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .bar.hi>i{background:var(--warn)}.bar.full>i{background:var(--bad)}
 /* The Now card's progress bar: stripes that run backwards (against the fill) feel faster; they never stop, and the fill keeps creeping instead of stalling near the end. */
 .pbar>i{background-image:linear-gradient(45deg,rgba(255,255,255,.22) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.22) 50%,rgba(255,255,255,.22) 75%,transparent 75%);background-size:16px 16px;animation:pstripe 1s linear infinite}
-.pbar.over>i{background-color:var(--warn)}
+.pbar.over>i{background-color:var(--warn)}.pbar>i{will-change:width}
 @keyframes pstripe{from{background-position:0 0}to{background-position:-16px 0}}
 .spin{display:inline-block;width:16px;height:16px;border:2px solid var(--bar);border-top-color:var(--ok);border-radius:50%;animation:pspin .8s linear infinite;vertical-align:middle;margin:6px 0}
 @keyframes pspin{to{transform:rotate(360deg)}}
@@ -169,12 +169,14 @@ const fmt=s=>{s=Math.round(Math.abs(s));const h=Math.floor(s/3600),m=Math.floor(
 const esc=t=>String(t??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
 // Seven rules for waiting: nothing for the first second, a spinner until 10 seconds, then a bar; a way to cancel once it is over 10 seconds; the bar always
 // moves (stripes running backwards, fill that keeps creeping and never reaches 100% on its own); and it says what is happening (the labels under it).
-function creep(frac){return frac<0.8?Math.max(frac,0)*100:80+18*(1-Math.exp(-(frac-0.8)*4))}      // 80% at 0.8 of the usual time, then ever slower towards 98%
-function progress(el,frac,known){
+// Eases in over the estimated time: slow at first, faster as the usual time runs out (90% when it is up), then it keeps creeping towards 98% instead of stalling.
+function creep(frac){return frac<1?90*Math.pow(Math.max(frac,0),1.5):90+8*(1-Math.exp(-(frac-1)*3))}
+function progress(el,frac,known,est){
   if(el<1)return"";
   if(el<10||!known)return`<div><span class="spin" role="status" aria-label="Working"></span></div>`;
   const phase=(Date.now()%1000)/1000;      // keeps the stripes' phase steady when the card is redrawn
-  return`<div class="bar pbar ${frac>1?"over":""}"><i style="width:${creep(frac).toFixed(1)}%;animation-delay:-${phase}s"></i></div>`}
+  const ahead=creep((el+3)/est).toFixed(1);      // the card is redrawn every 3 seconds: the fill glides to where it will be by then, so it never jumps
+  return`<div class="bar pbar ${frac>1?"over":""}"><i style="width:${creep(frac).toFixed(1)}%;animation-delay:-${phase}s" data-to="${ahead}"></i></div>`}
 const bar=(p,mode)=>`<div class="bar ${mode==="task"?"":p>=95?"full":p>=75?"hi":""}"><i style="width:${Math.min(100,p)}%"></i></div>`;
 const NL=String.fromCharCode(10);
 async function get(p,timeoutMs=10000){
@@ -903,7 +905,7 @@ function render(s){
     const leftText=!ph.estimate?"":rem<0?"taking longer than usual (typically "+fmt(ph.estimate)+")"
       :ph.low!=null&&ph.high!=null&&ph.high-ph.low>0.25*ph.estimate&&ph.high-el>0?"about "+fmt(Math.max(ph.low-el,0))+" to "+fmt(ph.high-el)+" left":"about "+fmt(rem)+" left";
     n=`<div class="big">${esc(ph.label)}</div><div class="mute">${esc(s.task||"")}</div>`;
-    if(live){n+=progress(el,frac,!!ph.estimate)+`<div class="row"><span>elapsed ${fmt(el)}</span><span>${leftText}${ph.retryAt?" · next retry "+new Date(ph.retryAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):""}</span></div>`;
+    if(live){n+=progress(el,frac,!!ph.estimate,ph.estimate)+`<div class="row"><span>elapsed ${fmt(el)}</span><span>${leftText}${ph.retryAt?" · next retry "+new Date(ph.retryAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):""}</span></div>`;
       if(ph.kind==="BUILD"&&(s.lanes||[]).length>1){
         const tick=Date.now()/1000-off-s.now;
         n+=`<div class="mute">Building in parallel:</div><ul class="lanes">`+(ph.lanes||s.lanes).map(l=>{
@@ -925,7 +927,8 @@ function render(s){
     n=`<div class="big">${WZ.project.taskCount} saved tasks</div><div class="mute">${esc(WZ.project.startError)}</div>`;
   }
   $("#now").innerHTML=n;
-  {const sb=$("#skipbase");if(sb)sb.onclick=skipBaseline}
+  {const sb=$("#skipbase");if(sb)sb.onclick=skipBaseline;const f=document.querySelector(".pbar>i[data-to]");
+    if(f){void f.offsetWidth;f.style.transition="width 3s linear";f.style.width=f.dataset.to+"%"}}
   $("#providers").innerHTML=s.providers.map(p=>{
     const l=p.live||{},run=l.running,w=(p.usage&&p.usage.windows)||[];
     const urows=w.map(x=>{const left=x.resetsAt?x.resetsAt-Date.now()/1000:null;return `<div class="urow" title="${esc(x.label)}${x.detail?" · "+esc(x.detail):""}${left>0?" · resets in "+fmt(left):""}"><span>${esc(x.label)}</span>${bar(x.usedPercent)}<b>${Math.round(x.usedPercent)}%</b></div>`}).join("");
