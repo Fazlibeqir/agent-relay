@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = pathlib.Path(__file__).parent
 import sys
 sys.path.insert(0, str(HERE))
+import about
 import appapi
 import phases
 import copilot_usage as copilot_quota
@@ -1066,6 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, f.read_bytes(), ctype)
                 return self._send(404, "not found", "text/plain")
             if p == "/api/env": return reply(appapi.environment())
+            if p == "/api/about": return reply(about.info())
             if p == "/api/requests": return reply({"requests": appapi.list_requests(self.relay) if self.relay else []})
             if p == "/api/docs":
                 d = {"proposal": "", "plan": ""}

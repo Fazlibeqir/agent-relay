@@ -28,7 +28,7 @@ const RelayDialog = (() => {
     }
   };
 
-  function ask({ heading, detail = "", action, fieldLabel, value = "", trigger = document.activeElement }) {
+  function ask({ heading, detail = "", action, fieldLabel, value = "", hideCancel = false, trigger = document.activeElement }) {
     if (dialog.open) return Promise.resolve(null);
     title.textContent = heading;
     message.textContent = detail;
@@ -37,6 +37,7 @@ const RelayDialog = (() => {
     label.textContent = fieldLabel || "";
     field.value = value;
     accept.textContent = action;
+    cancel.hidden = hideCancel;
     dialog.returnValue = "";
     return new Promise(resolve => {
       dialog.addEventListener("close", () => {
@@ -45,7 +46,7 @@ const RelayDialog = (() => {
         resolve(answer);
       }, { once: true });
       dialog.showModal();
-      (fieldLabel ? field : cancel).focus();
+      (fieldLabel ? field : hideCancel ? accept : cancel).focus();
     });
   }
 
