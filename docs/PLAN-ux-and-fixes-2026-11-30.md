@@ -140,7 +140,26 @@ Checked and fine (measured): at 375 px and 768 px no tab scrolls sideways. The w
   - Needs server code. Effort M–L.
 - **B6 · Packaging and updates (not in the pack).** The page only shows "Update Relay" for a project's runner and a version button. Write down how the app itself updates (installer, auto-update, rollback) before designing an in-app "Update available" notice. Effort unknown.
 
-Suggested build order: Q1 → Q4 → Q3 → Q2 → B1 → Q5 → Q8 → B2 → the rest.
+- **B7 · Spec-driven project setup (idea from the "Claude Code project structure" post, 1 Dec 2026).**
+  - What the post shows: AI coding tools work better from a small, well-organised set of files in the project than from longer prompts. In plain words:
+    - `CLAUDE.md` / `AGENTS.md`: the short brief every session starts from (what the project is, the commands, the conventions; under about 200 lines). `AGENTS.md` is the same idea for Codex, Cursor and Copilot.
+    - `.claude/settings.json`: what the AI may and may not do (permissions, hooks, environment). `settings.local.json` holds personal overrides and is not shared.
+    - `.claude/rules/`: small files by topic (code style, testing, API design), optionally limited to some paths.
+    - `.claude/skills/`: a folder per repeatable job (for example `deploy/`) with a `SKILL.md`; loaded only when the task needs it.
+    - `.claude/agents/`: specialist helpers (a code reviewer, a security auditor), each with its own role and tools.
+    - `.claude/hooks/`: scripts that run on events, for example blocking an unsafe command or formatting after an edit.
+    - `.mcp.json`: connections to outside tools (GitHub, Slack, databases), shared through git.
+  - Why it fits here: Agent Relay already works this way in part. Project X has an `AGENTS.md`, `docs/SPEC.md`, per-task files and a relay rule set. What is missing is one place that shows the whole setup, says what each file does, and lets the owner change the design without hand-editing files.
+  - Sketch (spec first, then files):
+    1. The Plan tab gets a "Project setup" step. The council writes a short setup spec: the brief, the rules worth having, the specialist helpers, the hooks and the tool connections. It is a plan like the others: reviewers critique it, rounds are kept, the owner edits it.
+    2. A "Project setup" page lists the folder tree above with a status for each file: present, missing or out of date, plus one line saying what it does.
+    3. "Apply" writes the agreed files into the project on a branch. The owner reviews the diff first. Nothing is written without that.
+    4. The same spec drives all three tools: one source, with `AGENTS.md` for Codex, Copilot and OpenCode and `CLAUDE.md` importing it for Claude.
+  - Guard rails: never overwrite an existing file without showing the diff; secrets stay out of the shared files (local settings only); hooks are proposed but never switched on silently, because a hook runs commands.
+  - Open choice for the owner: start with the read-only "what do I have and what is missing" page (about half a day, no risk), or go straight to the council writing the spec and Apply (about 2 days).
+  - Needs server code and a Plan-tab change. Effort M for the read-only page, L for the full flow.
+
+Suggested build order: Q1 → Q4 → Q3 → Q2 → B1 → Q5 → Q8 → B2 → B7 (read-only page first) → the rest.
 
 ## 5. Questions for the owner
 
