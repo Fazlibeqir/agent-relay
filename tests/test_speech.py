@@ -33,12 +33,13 @@ class Languages(unittest.TestCase):
         self.assertFalse(speech.supports("sq-AL", []))
 
     def test_status_says_whether_the_chosen_language_is_ready(self):
-        with mock.patch.object(speech, "languages", return_value=["en-US"]):
-            self.assertTrue(speech.status("en-US")["ready"])
-            self.assertFalse(speech.status("sq-AL")["ready"])
-            self.assertEqual(speech.status("")["languages"], ["en-US"])
-        with mock.patch.object(speech, "languages", return_value=[]):
-            self.assertFalse(speech.status("en-US")["ready"])
+        with mock.patch.object(speech, "whisper_installed", return_value=False):
+            with mock.patch.object(speech, "languages", return_value=["en-US"]):
+                self.assertTrue(speech.status("en-US")["ready"])
+                self.assertFalse(speech.status("sq-AL")["ready"])
+                self.assertEqual(speech.status("")["languages"], ["en-US"])
+            with mock.patch.object(speech, "languages", return_value=[]):
+                self.assertFalse(speech.status("en-US")["ready"])
 
 
 class Starting(unittest.TestCase):
@@ -170,7 +171,6 @@ class Page(unittest.TestCase):
         for piece in ("/api/speech/live/start", "/api/speech/live/events", "/api/speech/live/stop", "ev.t===\"hyp\"", "ev.t===\"final\"", "tkSend()"):
             self.assertIn(piece, JS)
         self.assertNotIn("tk-hands", JS)                         # no 'keep listening' switch: it keeps listening while Talk is on
-        self.assertNotIn("/api/speech/transcribe", JS)           # no record-then-upload step
 
     def test_the_microphone_is_not_left_open(self):
         self.assertIn("never leave the microphone open on another tab", JS)
@@ -196,7 +196,6 @@ class Wiring(unittest.TestCase):
         server = (ROOT / "dashboard/server.py").read_text(encoding="utf-8")
         for route in ("/api/speech/status", "/api/speech/live/events", "/api/speech/live/start", "/api/speech/live/stop"):
             self.assertIn(route, server)
-        self.assertNotIn("/api/speech/transcribe", server)
         for name in ("build-app.ps1", "build-app.sh"):
             self.assertIn("--hidden-import speech", (ROOT / name).read_text(encoding="utf-8"), name)
 

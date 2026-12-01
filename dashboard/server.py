@@ -802,6 +802,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._post_gate(): return
         path = self.path
+        if path.startswith("/api/speech/transcribe"):
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if self.headers.get("Transfer-Encoding") or not 0 < length <= speech.MAX_WAV_BYTES:
+                    self.close_connection = True
+                    return self._send(413, json.dumps({"ok": False, "code": "bad-audio", "error": "Send one sentence of 60 seconds or less."}), "application/json")
+                self.connection.settimeout(30)
+                data = self.rfile.read(length)
+                lang = (parse_qs(urlsplit(path).query).get("lang") or ["en"])[0]
+                return self._send(200, json.dumps(speech.whisper_transcribe(data, lang)), "application/json")
+            except (ValueError, OSError) as exc:
+                self.close_connection = True
+                return self._send(400, json.dumps({"ok": False, "error": str(exc)}), "application/json")
         if path.startswith("/api/recordings/save?"):
             from urllib.parse import parse_qs, urlsplit, unquote
             try:
@@ -1019,6 +1033,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(r, 200 if r["ok"] else 400)
             if path == "/api/speech/live/stop": return reply(speech.LIVE.stop())
             if path == "/api/speech/live/mute": return reply(speech.LIVE.mute(bool(body.get("on"))))
+            if path == "/api/speech/whisper/install": return reply(speech.whisper_install())
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
@@ -1159,6 +1174,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/speech/status"):
                 from urllib.parse import parse_qs, urlsplit
                 return reply(speech.status((parse_qs(urlsplit(p).query).get("lang") or [""])[0]))
+            if p == "/api/speech/whisper": return reply({"ok": True, **speech.whisper_info()})
             if p.startswith("/api/speech/live/events"):
                 from urllib.parse import parse_qs, urlsplit
                 try: since = int((parse_qs(urlsplit(p).query).get("since") or ["0"])[0])
