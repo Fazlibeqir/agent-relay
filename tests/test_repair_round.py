@@ -21,28 +21,29 @@ class Repair(unittest.TestCase):
             subprocess.run(["git", *cmd], cwd=self.p, check=True, capture_output=True)
         (self.p / "test.log").write_text("ok line\nFAIL test_login: expected 2 got 3\nTraceback (most recent call last)\n")
 
-    def run_repair(self, pass_on, builder_says="", make_commit=True, max_repairs=2):
+    def run_repair(self, pass_on, builder_says="", make_commit=True, max_repairs=2, held=False):
         script = f'''
 log() {{ echo "LOG: $*" >&2; }}
 relay_runtime() {{ return 0; }}
 role_text() {{ printf '%s' "$2"; }}
 BUILD_ROLE_DEFAULT="You are the implementer."; HOUSE_RULES="HOUSE"; TASK_FILE=T.md; COMMIT_FILE=relay-commit.txt; TEST_CMD=./t; TEST_LOG=test.log
 task=T1; round=1; before=aaa; after=bbb
-builder_run() {{ echo "$1" > prompt.txt; LAST_OUT='{builder_says}'; {"echo fix >> f.txt" if make_commit else ":"}; return 0; }}
-apply_builder_commit() {{ [ -f f.txt ] && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm "T1: fix" || true; }}
+touch held.txt; git add held.txt; git -c user.name=t -c user.email=t@t commit -qm "tracked file"
+builder_run() {{ echo "$1" > prompt.txt; LAST_OUT='{builder_says}'; {"echo fix >> f.txt" if make_commit else ":"}; {"echo edit >> held.txt" if held else ":"}; return 0; }}
+apply_builder_commit() {{ if [ -f f.txt ]; then git add f.txt && git -c user.name=t -c user.email=t@t commit -qm "T1: fix"; fi; true; }}
 calls=0
 verify_round() {{ calls=$((calls+1)); [ "$calls" -ge {pass_on} ]; }}
 {FUNC.group(1)}
 MAX_REPAIRS={max_repairs}
 repair_failed_round; rc=$?
-echo "rc=$rc calls=$calls after_is_head=$([ "$after" = "$(git rev-parse HEAD)" ] && echo yes || echo no)"
+echo "rc=$rc calls=$calls after_is_head=$([ "$after" = "$(git rev-parse HEAD)" ] && echo yes || echo no) quiet=$VERIFY_QUIET said=$builder_said why=$REPAIR_WHY"
 '''
         r = subprocess.run([BASH, "-c", script], cwd=self.p, capture_output=True, text=True, timeout=60)
         return r.stdout.strip(), r.stderr, (self.p / "prompt.txt").read_text() if (self.p / "prompt.txt").exists() else ""
 
     def test_a_fix_that_makes_the_tests_pass_lets_the_review_go_on(self):
         out, err, prompt = self.run_repair(pass_on=1)
-        self.assertEqual(out, "rc=0 calls=1 after_is_head=yes")                  # the review sees the fix commit too
+        self.assertTrue(out.startswith("rc=0 calls=1 after_is_head=yes"), out)                  # the review sees the fix commit too
         self.assertIn("the tests pass after the fix (attempt 1)", err)
 
     def test_the_builder_is_shown_the_failing_lines_and_the_rules(self):
@@ -53,16 +54,33 @@ echo "rc=$rc calls=$calls after_is_head=$([ "$after" = "$(git rev-parse HEAD)" ]
 
     def test_a_second_attempt_is_made_when_the_first_does_not_fix_it(self):
         out, err, _ = self.run_repair(pass_on=2)
-        self.assertEqual(out, "rc=0 calls=2 after_is_head=yes")
+        self.assertTrue(out.startswith("rc=0 calls=2 after_is_head=yes"), out)
         self.assertIn("attempt 2 of 2", err)
 
     def test_it_gives_up_after_the_limit_so_the_relay_can_stop(self):
         out, _, _ = self.run_repair(pass_on=99)
-        self.assertEqual(out, "rc=1 calls=2 after_is_head=yes")
+        self.assertTrue(out.startswith("rc=1 calls=2 after_is_head=yes"), out)
+
+    def test_the_reviewer_gets_the_fix_explanation_not_the_stale_build_message(self):
+        out, _, _ = self.run_repair(pass_on=1, builder_says="Fixed the layout")
+        self.assertIn("said=Fixed the layout", out)
+
+    def test_a_fix_that_is_not_committed_never_counts_as_green(self):
+        out, err, _ = self.run_repair(pass_on=1, held=True)
+        self.assertTrue(out.startswith("rc=1 calls=0"), out)
+        self.assertIn("not committed yet", err)
+        self.assertIn("why=the fix is not committed yet", out)
+
+    def test_the_reason_reports_the_attempts_actually_made_and_blocked_events_stay_quiet_until_the_end(self):
+        out, _, _ = self.run_repair(pass_on=99)
+        self.assertIn("why=the tests still fail after 2 automatic fix attempt(s)", out)
+        self.assertIn("quiet=1", out)
+        out, _, _ = self.run_repair(pass_on=1, builder_says="ENVIRONMENT: no graphics device", make_commit=False)
+        self.assertIn("why=the builder reported an environment problem, not a code problem: ENVIRONMENT: no graphics device", out)
 
     def test_zero_attempts_means_off(self):
         out, _, _ = self.run_repair(pass_on=1, max_repairs=0)
-        self.assertEqual(out, "rc=1 calls=0 after_is_head=no")
+        self.assertTrue(out.startswith("rc=1 calls=0 after_is_head=no"), out)
 
     def test_an_environment_problem_is_not_retried(self):
         out, err, _ = self.run_repair(pass_on=1, builder_says="ENVIRONMENT: no graphics device", make_commit=False)

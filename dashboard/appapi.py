@@ -14,7 +14,7 @@ APPDATA = (pathlib.Path(os.environ["APPDATA"]) if IS_WIN and os.environ.get("APP
 RELAY_FILES = ("relay-files.sh", "relay-lib.sh", "relay-limits.py", "relay-runtime.py", "relay-pick.py", "relay-parallel.py", "relay-parallel.sh", "relay-awake.ps1", "relay-idle.sh", "relay-digest.py", "relay-claude-result.py", "relay-settings.py", "relay-roles.py", "relay-skills.py", "relay-usage.py")
 GITIGNORE = ("relay.log", "relay-tests.log", "relay-live-*.log", "relay-live-*.start", "relay-console.log", "relay-console.err", ".relay.lock/",
              "relay.settings.json", "relay.providers.json", "relay-requests/", "relay-priority.txt", "OWNER-REQUESTS.md", "OWNER-REQUESTS.json", ".relay-settings-*.json", "relay-fallback-*.count", "relay-fallback-prompt.txt", "relay-idle-*.result",
-             "relay-idle-*.stamp", "relay-idle-*.log", "relay-commit.txt", "relay-provider-*.limit", "relay-builder.identity", ".relay/", "CURRENT_TASK.md", "REVIEW.md", "OWNER-REVIEW-DIGEST.md")
+             "relay-idle-*.stamp", "relay-idle-*.log", "relay-commit.txt", "relay-provider-*.limit", "relay-usage-*.json", "relay-builder.identity", ".relay/", "CURRENT_TASK.md", "REVIEW.md", "OWNER-REVIEW-DIGEST.md")
 KNOWN_PROVIDERS = ("claude", "codex", "copilot", "opencode")
 
 INSTALL_STATE = {}

@@ -75,9 +75,13 @@ def tail_lines(path):
     return data.decode("utf-8", errors="replace").splitlines()
 
 
-def save(provider, windows, root=None):
-    f = usage_file(provider, root)
-    f.write_text(json.dumps({"at": int(time.time()), "windows": windows}), encoding="utf-8")
+def save(provider, windows, root=None, now=None):
+    """Keep the newest reading of every window by name; a window the new reading leaves out is kept until it resets (an event may report only one window)."""
+    now = now or time.time()
+    merged = {w["name"]: w for w in windows}
+    for w in (load(provider, root) or {}).get("windows", []):
+        if w.get("name") not in merged and w.get("resetsAt", 0) > now: merged[w["name"]] = w
+    usage_file(provider, root).write_text(json.dumps({"at": int(now), "windows": list(merged.values())}), encoding="utf-8")
 
 
 def load(provider, root=None):

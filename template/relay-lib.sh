@@ -237,8 +237,7 @@ builder_run() {  # builder_run <prompt> — the builder role (settings), then th
   if provider_near "$S_BUILDER_PROVIDER"; then
     log "builder: $NEAR_WHY — the fallback builders go first"
     if fallback_build "$1" "is near its usage limit"; then ROLE_NOW=""; return 0; fi
-    log "builder: no fallback builder could take it; $S_BUILDER_PROVIDER builds"
-    : > relay-builder.identity
+    log "builder: no fallback builder could take it; $S_BUILDER_PROVIDER builds"      # identities of a fallback that already touched the tree stay recorded: it must not review its own work
   fi
   if [ "$S_BUILDER_PROVIDER" = codex ]; then codex_run "$1"; rc=$?; ROLE_NOW=""; return "$rc"; fi
   while true; do

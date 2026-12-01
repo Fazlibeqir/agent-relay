@@ -74,6 +74,18 @@ class Near(unittest.TestCase):
         self.keep("codex", [{"name": "five_hour", "used": 0.99, "resetsAt": int(time.time()) - 5}])
         self.assertFalse(usage.near("codex", 0.9, self.root)[0])
 
+    def test_a_later_event_with_one_window_does_not_erase_the_weekly_reading(self):
+        self.keep("claude", [{"name": "five_hour", "used": 0.1, "resetsAt": FUTURE - 86400}, {"name": "seven_day", "used": 0.93, "resetsAt": FUTURE}])
+        self.keep("claude", [{"name": "five_hour", "used": 0.2, "resetsAt": FUTURE - 86400}])
+        wins = {w["name"]: w["used"] for w in usage.load("claude", self.root)["windows"]}
+        self.assertEqual(wins, {"five_hour": 0.2, "seven_day": 0.93})
+        self.assertTrue(usage.near("claude", 0.9, self.root)[0])
+
+    def test_a_window_left_out_is_dropped_once_it_has_reset(self):
+        self.keep("claude", [{"name": "five_hour", "used": 0.99, "resetsAt": int(time.time()) - 10}, {"name": "seven_day", "used": 0.5, "resetsAt": FUTURE}])
+        self.keep("claude", [{"name": "seven_day", "used": 0.5, "resetsAt": FUTURE}])
+        self.assertEqual([w["name"] for w in usage.load("claude", self.root)["windows"]], ["seven_day"])
+
     def test_nothing_known_or_the_setting_off_is_never_near(self):
         self.assertFalse(usage.near("claude", 0.9, self.root)[0])
         self.assertFalse(usage.near("copilot", 0.9, self.root)[0])
@@ -143,10 +155,22 @@ class Wiring(unittest.TestCase):
         self.assertIn('usage_record "$label" "$t0" "$live"', lib)
         self.assertIn('usage_record "$tool" "$t0" "$live"', lib)
 
-    def test_the_file_is_installed_with_the_relay(self):
+    def test_the_file_is_installed_with_the_relay_and_its_snapshots_are_never_committed(self):
         sys.path.insert(0, str(ROOT / "dashboard"))
         import appapi
         self.assertIn("relay-usage.py", appapi.RELAY_FILES)
+        self.assertIn("relay-usage-*.json", appapi.GITIGNORE)
+
+    def test_a_threshold_that_is_not_a_preset_is_kept_by_the_settings_page(self):
+        page = (ROOT / "dashboard/index.html").read_text(encoding="utf-8")
+        self.assertIn("list=P.includes(cur)?P:[...P,cur]", page)
+        self.assertIn('nearLimit:parseFloat($("#nearlimit").value||"0.9")', page)
+
+    def test_a_fallback_that_touched_the_tree_stays_recorded_as_a_builder(self):
+        lib = (TEMPLATE / "relay-lib.sh").read_text(encoding="utf-8")
+        start = lib.index('if provider_near "$S_BUILDER_PROVIDER"; then')
+        block = lib[start:lib.index('if [ "$S_BUILDER_PROVIDER" = codex ]; then codex_run', start)]
+        self.assertNotIn(": > relay-builder.identity", block)
 
 
 class Settings(unittest.TestCase):
