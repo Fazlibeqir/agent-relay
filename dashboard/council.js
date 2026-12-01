@@ -270,7 +270,7 @@ function tkSay(text,cls){const n=$("#tk-status");if(n){n.className="small "+(cls
 function tkMic(){const b=$("#tk-mic");if(!b)return;b.setAttribute("aria-pressed",String(TK.listening));b.classList.toggle("listening",TK.listening);b.querySelector("span").textContent=TK.listening?"Listening… tap to stop":"Talk"}
 function tkLog(){
   const box=$("#tk-log");if(!box)return;
-  box.innerHTML=TK.msgs.length?TK.msgs.map(m=>`<div class="tkmsg ${m.role==="owner"?"me":"ai"}"><div class="tkwho">${m.role==="owner"?"You":esc(m.ai||"AI")}</div>${esc(m.text)}</div>`).join("")+(TK.busy?'<div class="tkmsg ai"><div class="tkwho">AI</div><span class="spin" aria-hidden="true"></span> thinking…</div>':""):
+  box.innerHTML=TK.msgs.length?TK.msgs.map(m=>`<div class="tkmsg ${m.role==="owner"?"me":"ai"}"><div class="tkwho">${m.role==="owner"?"You":esc(m.ai||"AI")}</div>${m.streaming&&!m.text?'<span class="spin" aria-hidden="true"></span> thinking\u2026':esc(String(m.text).replace(/\*\*|`/g,""))}</div>`).join("")+"":
     '<p class="mute" style="margin:0">Press <b>Talk</b> and say what you want, or type it. The AI answers and asks you questions, and when you are done you can turn the conversation into a plan.</p>';
   box.scrollTop=box.scrollHeight;
   const go=$("#pl-start");if(go&&PL.kind==="talk")go.disabled=!TK.msgs.some(m=>m.role==="ai")||PL.busy||TK.busy;
@@ -455,7 +455,6 @@ async function tkWhisperStart(){
 function tkFlushPending(){
   if(TK.busy||!TK.pending||!TK.pending.length)return;
   const box=$("#tk-text");if(!box)return;box.value=tkClean(TK.pending.join(" "));TK.pending=[];tkSend()}
-function tkStopSpeaking(){TK.speaking=false;if(window.speechSynthesis)speechSynthesis.cancel()}
 function tkSpeak(text,done){
   if(!TK.speak||!window.speechSynthesis){done&&done();return}
   const code=tkReplyLang(text,TK.lang),voice=tkPickVoice(speechSynthesis.getVoices(),code);
@@ -468,18 +467,44 @@ function tkSpeak(text,done){
   const next=()=>{if(!TK.speaking||i>=parts.length){finish();return}
     const u=new SpeechSynthesisUtterance(parts[i++]);u.voice=voice;u.lang=voice.lang;u.rate=0.95;u.onend=next;u.onerror=finish;speechSynthesis.speak(u)};
   next()}
+/* The AI's reply arrives as it is written: it grows in its bubble, and each sentence that is finished is spoken while the rest is still coming. */
+function tkSayQueue(sentence){
+  if(!TK.speak||!window.speechSynthesis||!sentence)return;
+  TK.sq=TK.sq||{q:[],busy:false};TK.sq.q.push(sentence);if(!TK.sq.busy)tkSayNext()}
+function tkSayNext(){
+  const sq=TK.sq;if(!sq)return;
+  if(!sq.q.length){sq.busy=false;if(TK.speaking){TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});sq.after&&sq.after();sq.after=null}return}
+  const s=sq.q.shift(),code=tkReplyLang(s,TK.lang),voice=tkPickVoice(speechSynthesis.getVoices(),code);
+  if(!voice){
+    if(!TK.noVoiceTold)tkSay("No "+({sq:"Albanian",mk:"Macedonian"}[code]||code)+" voice is installed in Windows, so this reply is not read aloud. Add one in Settings > Time & language > Speech, or read the text.","warn");
+    TK.noVoiceTold=true;tkSayNext();return}
+  if(!TK.speaking){TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{})}
+  sq.busy=true;const u=new SpeechSynthesisUtterance(s.replace(/[*_`#>]/g,""));u.voice=voice;u.lang=voice.lang;u.rate=0.95;
+  u.onend=u.onerror=()=>{if(!TK.speaking){sq.q=[];sq.busy=false;return}tkSayNext()};speechSynthesis.speak(u)}
+function tkStopSpeaking(){TK.speaking=false;if(TK.sq){TK.sq.q=[];TK.sq.busy=false;TK.sq.after=null}if(window.speechSynthesis)speechSynthesis.cancel()}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
   n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
-  let r;try{r=await post("/api/council/talk",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){r={ok:false,error:e.message}}
-  TK.busy=false;
-  if(!r.ok){tkLog();tkSay(r.error||"The AI did not answer.","bad");if(r.id)TK.id=r.id;if(TK.mode==="live")tkFlushPending();return}
-  TK.id=r.id;TK.msgs.push({role:"ai",text:r.reply,ai:r.ai});tkLog();tkPast();
+  let st;try{st=await post("/api/council/talk/start",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){st={ok:false,error:e.message}}
+  if(!st.ok){TK.busy=false;tkLog();tkSay(st.error||"The AI did not answer.","bad");if(TK.mode==="live")tkFlushPending();return}
+  TK.id=st.id;const bubble={role:"ai",text:"",ai:st.ai,streaming:true};TK.msgs.push(bubble);tkLog();
+  let spoken=0,j=null;const speakingOn=TK.speak&&window.speechSynthesis;
+  for(;;){
+    await sleep(350);
+    try{j=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job))}catch(e){continue}
+    if(!j.ok&&!j.done){continue}
+    if(j.text&&j.text!==bubble.text){bubble.text=j.text;tkLog();
+      if(speakingOn){const parts=tkSplitSentences(j.text),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing
+        for(;spoken<complete;spoken++)tkSayQueue(parts[spoken])}}
+    if(j.done)break}
+  TK.busy=false;delete bubble.streaming;
+  if(!j.ok){TK.msgs.splice(TK.msgs.indexOf(bubble),1);tkLog();tkSay(j.error||"The AI did not answer.","bad");if(j.id)TK.id=j.id;if(TK.mode==="live")tkFlushPending();return}
+  if(speakingOn){const parts=tkSplitSentences(j.text);for(;spoken<parts.length;spoken++)tkSayQueue(parts[spoken])}
+  tkLog();tkPast();
   const again=()=>{
     if(TK.mode==="live")tkFlushPending();
     else if(TK.mode==="web"&&TK.loop&&PL.kind==="talk"&&TAB==="plan"&&!TK.listening)tkListenWeb()};
-  if(TK.speak&&window.speechSynthesis)tkSpeak(r.reply,again);else again();
-}
+  if(speakingOn&&TK.sq&&(TK.sq.busy||TK.sq.q.length))TK.sq.after=again;else again()}
 function tkTranscript(){return "## Conversation with the owner (spoken or typed; speech is transcribed and may contain mistakes)\n\n"+TK.msgs.map(m=>(m.role==="owner"?"**Owner:** ":"**AI:** ")+m.text.replace(/\s*\n\s*/g," ")).join("\n\n")+"\n"}
 async function startTalkPlan(){
   readPlanForm();const f=PL.form,msg=$("#pl-msg");

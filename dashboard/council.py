@@ -699,6 +699,115 @@ def _extract_reply(out):
     return text
 
 
+def _talk_prepare(relay, tid, text, settings, ai):
+    """Everything a turn needs before the AI runs: (conv, prompt, primary, model, effort, found, scratch) or an error dict."""
+    text = (text or "").strip()[:4000]
+    if not text: return {"ok": False, "error": "Say or type something first."}
+    ais = dict(usable_ais(relay))
+    if not ais: return {"ok": False, "error": "No AI is installed and signed in. Open AIs & settings."}
+    primary = ai if ai in ais else (((settings or {}).get("roles") or {}).get("dispatcher") or {}).get("provider", "claude")
+    if primary not in ais: primary = next(iter(ais))
+    conv = talk_load(relay, tid) if tid else None
+    if tid and not conv: return {"ok": False, "error": "unknown conversation"}
+    if not conv:
+        conv = {"id": "t" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], "title": text[:80], "started": time.time(), "messages": [], "plans": []}
+    history = conv["messages"][-TALK_MAX_TURNS:] + [{"role": "owner", "text": text}]
+    scratch = _talks_root(relay) / "work"; scratch.mkdir(parents=True, exist_ok=True)
+    model, effort = pick_model(settings, primary)
+    prompt = TALK.format(project=pathlib.Path(str(relay)).name if relay else "the project", brief=talk_brief(relay),
+                         history="\n".join(("OWNER: " if m["role"] == "owner" else "YOU: ") + m["text"].replace("\n", " ") for m in history))
+    return {"conv": conv, "text": text, "prompt": prompt, "primary": primary, "model": model, "effort": effort, "found": ais[primary], "scratch": scratch}
+
+
+def _talk_finish(relay, conv, text, reply, primary):
+    conv["messages"] += [{"role": "owner", "text": text, "at": time.time()}, {"role": "ai", "text": reply[:3000], "at": time.time(), "ai": primary}]
+    conv["updated"] = time.time()
+    _talk_save(relay, conv)
+    return len(conv["messages"])
+
+
+def partial_reply(raw):
+    """The reply so far, from a stream of the AI's text: what follows the opening marker, without a closing marker that is still arriving."""
+    i = raw.find("<<<REPLY")
+    if i < 0: return ""
+    body = raw[i + len("<<<REPLY"):].lstrip("\n")
+    j = body.find("REPLY>>>")
+    if j >= 0: return body[:j].rstrip()
+    end = "REPLY>>>"
+    for k in range(len(end) - 1, 0, -1):
+        if body.endswith(end[:k]): return body[:-k].rstrip("\n")
+    return body
+
+
+TALK_JOBS = {}
+TALK_LOCK = threading.Lock()
+
+
+def talk_start(relay, tid, text, settings=None, ai=""):
+    """Begin a turn and return at once; the page asks talk_poll for the reply as it is written (so the first sentence can be shown and spoken early)."""
+    prep = _talk_prepare(relay, tid, text, settings, ai)
+    if "conv" not in prep: return prep
+    jid = uuid.uuid4().hex[:10]
+    job = {"id": jid, "conv": prep["conv"]["id"], "text": "", "complete": False, "done": False, "ok": False, "error": "", "ai": prep["primary"], "turns": 0, "started": time.time()}
+    with TALK_LOCK:
+        TALK_JOBS[jid] = job
+        for old in sorted(TALK_JOBS, key=lambda k: TALK_JOBS[k]["started"])[:-20]: TALK_JOBS.pop(old, None)
+    threading.Thread(target=_talk_run, args=(relay, prep, job), daemon=True).start()
+    return {"ok": True, "job": jid, "id": prep["conv"]["id"], "ai": prep["primary"]}
+
+
+def _talk_run(relay, prep, job):
+    primary = prep["primary"]; raw = ""
+    try:
+        if primary == "claude":
+            cmd, env = planner._provider_cmd("claude", prep["found"], prep["model"], prep["scratch"], prep["effort"])
+            cmd = cmd + ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+            e = dict(os.environ); e.update(env)
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                 cwd=str(prep["scratch"]), env=e, creationflags=NO_WINDOW)
+            try:
+                p.stdin.write(prep["prompt"]); p.stdin.close()
+            except OSError: pass
+            deadline = time.time() + TALK_TIMEOUT
+            final = ""
+            for line in p.stdout:
+                if time.time() > deadline: p.kill(); break
+                try: ev = json.loads(line)
+                except ValueError: continue
+                if ev.get("type") == "stream_event":
+                    delta = (ev.get("event") or {}).get("delta") or {}
+                    if delta.get("type") == "text_delta":
+                        raw += delta.get("text", "")
+                        job["text"] = partial_reply(raw)
+                        if "REPLY>>>" in raw: job["complete"] = True          # the whole reply is written; the process still takes a few seconds to wind down
+                elif ev.get("type") == "result" and isinstance(ev.get("result"), str): final = ev["result"]
+            p.wait(timeout=10)
+            if final: raw = final
+            ok_exit = p.returncode == 0
+            out = raw
+        else:
+            code, out = run_ai(primary, prep["found"], prep["model"], prep["effort"], prep["prompt"], prep["scratch"], timeout=TALK_TIMEOUT)
+            ok_exit = code == 0
+            if code != 0 and limit_hit(out):
+                job.update(error="%s has hit its usage limit. Try again later or pick another AI." % primary, done=True); return
+        reply = _extract_reply(out) if ok_exit else ""
+        if not reply:
+            job.update(error=("The AI did not answer: " + out[-300:]) if out else "The AI did not answer.", done=True); return
+        job["text"] = reply[:3000]
+        job["turns"] = _talk_finish(relay, prep["conv"], prep["text"], reply, primary)
+        job["ok"] = True
+    except Exception as ex:
+        job["error"] = "The AI did not answer: %s" % ex
+    finally:
+        job["done"] = True
+
+
+def talk_poll(jid):
+    job = TALK_JOBS.get(jid or "")
+    if not job: return {"ok": False, "error": "unknown job"}
+    return {"ok": job["ok"] or not job["done"], "text": job["text"], "complete": job["complete"] or job["done"], "done": job["done"], "error": job["error"], "id": job["conv"], "ai": job["ai"], "turns": job["turns"]}
+
+
 def talk_send(relay, tid, text, settings=None, ai=""):
     """Add what the owner said, ask the primary AI (the dispatcher in the settings, else the first AI that works) and keep both turns. Returns the reply."""
     text = (text or "").strip()[:4000]

@@ -869,6 +869,8 @@ class Handler(BaseHTTPRequestHandler):
                                  snapshot=str(body.get("snapshot", ""))[:200000])
         if path == "/api/council/talk":
             return council.talk_send(rel, str(body.get("id", "")), str(body.get("text", "")), settings=self._council_settings(), ai=str(body.get("ai", "")))
+        if path == "/api/council/talk/start":
+            return council.talk_start(rel, str(body.get("id", "")), str(body.get("text", "")), settings=self._council_settings(), ai=str(body.get("ai", "")))
         if path == "/api/council/talk/link": return council.talk_link(rel, str(body.get("id", "")), str(body.get("run", "")))
         if path == "/api/council/extend": return council.extend(rel, str(body.get("run", "")), settings=self._council_settings())
         if path == "/api/council/save": return council.save_to_project(rel, str(body.get("run", "")))
@@ -889,6 +891,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/council/doc": return council.read_doc(self.relay, one("run"), one("name"))
         if u.path == "/api/council/runs": return council.list_runs(self.relay)
         if u.path == "/api/council/talks": return council.talk_list(self.relay)
+        if u.path == "/api/council/talk/poll": return council.talk_poll(one("job"))
         if u.path == "/api/council/talk": return council.talk_get(self.relay, one("id"))
         return {"ok": False, "error": "unknown request"}
 
