@@ -21,7 +21,7 @@ def spoken_wav(text):
     wav = Path(tempfile.gettempdir()) / ("relay-test-%d.wav" % abs(hash(text)))
     script = ("Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; "
               "$f=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono); "
-              "$s.SetOutputToWaveFile('%s',$f); $s.Speak('%s'); $s.Dispose()" % (wav, text))
+              "$s.SetOutputToWaveFile('%s',$f); $s.Speak('%s'); $s.Dispose()" % (str(wav).replace("'", "''"), text.replace("'", "''")))
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", script], check=True, timeout=60)
     return wav
 
@@ -114,6 +114,55 @@ class Watchdog(unittest.TestCase):
             live._watch(proc)
         self.assertIsNone(live.proc)
         proc.terminate.assert_called()
+
+
+class Safety(unittest.TestCase):
+    def test_what_the_recognizer_hears_while_the_ai_speaks_is_dropped_and_the_tail_is_waited_out(self):
+        live = speech.Live(); proc = mock.Mock(); live.proc = proc
+        live.mute(True)
+        live._add({"t": "hyp", "text": "the AI talking"}, proc)
+        live._add({"t": "final", "text": "the AI talking"}, proc)
+        live._add({"t": "error", "message": "x"}, proc)                        # state events still get through
+        self.assertEqual([e["t"] for e in live.events], ["error"])
+        live.mute(False)
+        live._add({"t": "final", "text": "last phrase of the reply, reported after the pause"}, proc)
+        self.assertEqual([e["t"] for e in live.events], ["error"])             # still inside the wait
+        live.drop_until = time.time() - 1
+        live._add({"t": "final", "text": "the person"}, proc)
+        self.assertEqual([e["t"] for e in live.events], ["error", "final"])
+
+    def test_a_replaced_sessions_reader_cannot_add_events(self):
+        live = speech.Live(); old, new = mock.Mock(), mock.Mock(); live.proc = new
+        live._add({"t": "final", "text": "from the old session"}, old)
+        self.assertEqual(live.events, [])
+        live._add({"t": "final", "text": "from the new one"}, new)
+        self.assertEqual(len(live.events), 1)
+
+    def test_a_failed_discovery_is_retried_soon_but_a_real_answer_is_kept(self):
+        calls = []
+        def fake_run(*a, **k):
+            calls.append(1)
+            return mock.Mock(returncode=1 if len(calls) == 1 else 0, stdout='["en-US"]', stderr="")
+        with mock.patch.object(speech.sys, "platform", "win32"), mock.patch.object(speech.subprocess, "run", side_effect=fake_run):
+            speech._cache.update(at=0.0, langs=None)
+            self.assertEqual(speech.languages(), [])                        # PowerShell failed
+            speech._cache["at"] -= speech._CACHE_SECONDS - speech._RETRY_SECONDS - 1     # the retry interval passes (not ten minutes)
+            self.assertEqual(speech.languages(), ["en-US"])                 # the next attempt works
+            self.assertEqual(speech.languages(), ["en-US"])                 # and is kept
+        self.assertEqual(len(calls), 2)
+        speech._cache.update(at=0.0, langs=None)
+
+    def test_stopping_and_muting_do_not_need_an_open_project(self):
+        server = (ROOT / "dashboard/server.py").read_text(encoding="utf-8")
+        guard = server.index('if need_project(): return\n            if path == "/api/relay/start"')
+        for route in ("/api/speech/live/stop", "/api/speech/live/mute", "/api/speech/live/start"):
+            self.assertLess(server.index('path == "%s"' % route), guard, route)
+
+    def test_the_page_drops_old_sessions_restarts_on_a_language_change_and_retries_a_failed_status(self):
+        self.assertIn("if(TK.live!==live)return;", JS)
+        self.assertIn("const wasLive=TK.mode===\"live\";if(wasLive)tkStop();", JS)
+        self.assertIn("TK.stt=r&&r.ok?r:undefined", JS)
+        self.assertIn('post("/api/speech/live/mute",{on:true})', JS)
 
 
 class Page(unittest.TestCase):

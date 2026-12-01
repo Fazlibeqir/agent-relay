@@ -18,6 +18,8 @@ IDLE_STOP_SECONDS = 30           # no page asking for events: close the micropho
 MAX_EVENTS = 400
 END_SILENCE_MS = 800             # how long a pause ends a sentence
 _cache = {"at": 0.0, "langs": None}
+_CACHE_SECONDS = 600
+_RETRY_SECONDS = 15
 _lock = threading.Lock()
 
 LIST_PS = r"""
@@ -83,21 +85,23 @@ def languages(refresh=False):
     """The language codes Windows can recognise (for example ["en-US"]); [] when it cannot (other systems, or the speech component is missing)."""
     if sys.platform != "win32": return []
     with _lock:
-        if not refresh and _cache["langs"] is not None and time.time() - _cache["at"] < 600: return list(_cache["langs"])
-    path = None
+        if not refresh and _cache["langs"] is not None and time.time() - _cache["at"] < _CACHE_SECONDS: return list(_cache["langs"])
+    path = None; failed = False
     try:
         path = _powershell_file(LIST_PS)
         r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path)], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
-        langs = [x for x in json.loads((r.stdout or "").strip() or "[]") if isinstance(x, str)] if r.returncode == 0 else []
+        if r.returncode != 0: raise ValueError("discovery failed")
+        langs = [x for x in json.loads((r.stdout or "").strip() or "[]") if isinstance(x, str)]
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        langs = []
+        langs = []; failed = True
     finally:
         if path:
             try: path.unlink()
             except OSError: pass
     with _lock:
-        _cache.update(at=time.time(), langs=langs)
+        # a real answer (even "none installed") is kept for ten minutes; a failed attempt is retried within seconds
+        _cache.update(at=time.time() - (_CACHE_SECONDS - _RETRY_SECONDS if failed else 0), langs=langs)
     return list(langs)
 
 
@@ -117,14 +121,17 @@ class Live:
 
     def __init__(self):
         self.proc = None; self.script = None; self.events = []; self.next = 0; self.last_poll = 0.0; self.lang = ""
+        self.muted = False; self.drop_until = 0.0
         self.lock = threading.Lock(); self.watchdog = None
 
     def running(self):
         p = self.proc
         return bool(p and p.poll() is None)
 
-    def _add(self, ev):
+    def _add(self, ev, proc=None):
         with self.lock:
+            if proc is not None and self.proc is not proc: return              # a replaced session's reader
+            if ev.get("t") in ("hyp", "final") and (self.muted or time.time() < self.drop_until): return     # the AI's own voice, still being understood
             self.next += 1
             ev["n"] = self.next
             self.events.append(ev)
@@ -137,11 +144,11 @@ class Live:
                 if not line: continue
                 try: ev = json.loads(line)
                 except ValueError: continue
-                if isinstance(ev, dict) and ev.get("t") in ("ready", "hyp", "final", "end", "error"): self._add(ev)
+                if isinstance(ev, dict) and ev.get("t") in ("ready", "hyp", "final", "end", "error"): self._add(ev, proc)
         except (OSError, ValueError):
             pass
         if self.proc is proc and not any(e.get("t") in ("end", "error") for e in self.events[-3:]):
-            self._add({"t": "end"})
+            self._add({"t": "end"}, proc)
 
     def start(self, lang, wav=""):
         """Begin listening (to the default microphone, or to a WAV file for tests). Returns {ok} or {ok: False, error}."""
@@ -163,7 +170,8 @@ class Live:
             self._cleanup()
             return {"ok": False, "code": "failed", "error": "Could not start Windows speech recognition: %s" % ex}
         with self.lock:
-            self.events = []; self.next = 0
+            self.events = []; self.next = 0; self.muted = False; self.drop_until = 0.0
+            self.proc = proc
         self.proc = proc; self.lang = lang; self.last_poll = time.time()
         threading.Thread(target=self._read, args=(proc,), daemon=True).start()
         if not wav:
@@ -175,6 +183,14 @@ class Live:
             if time.time() - self.last_poll > IDLE_STOP_SECONDS:
                 self.stop(); return
             time.sleep(2)
+
+    def mute(self, on):
+        """While the AI's reply is read aloud the recognizer would hear it: drop what it makes of it. After the voice ends, wait out the pause the
+        recognizer needs to finish its last phrase (it only reports a phrase after a pause), so the end of the reply is not taken as the person's words."""
+        with self.lock:
+            self.muted = bool(on)
+            if not on: self.drop_until = time.time() + (END_SILENCE_MS + 700) / 1000.0
+        return {"ok": True}
 
     def poll(self, since):
         self.last_poll = time.time()

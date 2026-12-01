@@ -1013,6 +1013,12 @@ class Handler(BaseHTTPRequestHandler):
                 if appapi.relay_script(Handler.relay) != "relay-files.sh":
                     return reply({"ok": False, "error": "This project uses a custom task workflow."}, 400)
                 return reply(appapi.request_work_changes(Handler.relay, body.get("task", ""), body.get("note", "")))
+            # the microphone is not tied to a project: it must be possible to close it when the project goes away
+            if path == "/api/speech/live/start":
+                r = speech.LIVE.start(str(body.get("lang", "en-US")))
+                return reply(r, 200 if r["ok"] else 400)
+            if path == "/api/speech/live/stop": return reply(speech.LIVE.stop())
+            if path == "/api/speech/live/mute": return reply(speech.LIVE.mute(bool(body.get("on"))))
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
@@ -1036,10 +1042,6 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 ok, problems = save_settings(self.relay, keep_unmanaged_settings(self.relay, body))
                 return reply({"saved": ok, **problems}, 200 if ok else 400)
-            if path == "/api/speech/live/start":
-                r = speech.LIVE.start(str(body.get("lang", "en-US")))
-                return reply(r, 200 if r["ok"] else 400)
-            if path == "/api/speech/live/stop": return reply(speech.LIVE.stop())
             if path == "/api/settings/solo":
                 provider = body.get("provider")
                 ok, problems = set_solo(self.relay, str(provider) if provider else None)

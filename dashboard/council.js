@@ -294,7 +294,10 @@ function drawTalk(){
   tkLog();tkPast();tkSttStatus();
   $("#tk-mic").onclick=tkListen;$("#tk-send").onclick=()=>tkSend();
   $("#tk-text").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();tkSend()}};
-  $("#tk-lang").onchange=e=>{TK.lang=e.target.value;tkStore("lang",TK.lang);TK.stt=undefined;tkSttStatus()};
+  $("#tk-lang").onchange=async e=>{
+    TK.lang=e.target.value;tkStore("lang",TK.lang);TK.stt=undefined;
+    const wasLive=TK.mode==="live";if(wasLive)tkStop();                       // the listener was started for the old language
+    await tkSttStatus();if(wasLive)tkListen()};
   $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
   $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
 }
@@ -320,7 +323,7 @@ function tkListenWeb(){
 function tkClean(t){return String(t||"").replace(/\s+/g," ").trim()}
 async function tkSttStatus(){
   const lang=TK.lang;let r=null;try{r=await get("/api/speech/status?lang="+encodeURIComponent(lang))}catch(e){}
-  if(lang!==TK.lang)return;TK.stt=r&&r.ok?r:{ready:false,languages:[]};tkEngineNote()}
+  if(lang!==TK.lang)return;TK.stt=r&&r.ok?r:undefined;tkEngineNote()}      // a failed request is tried again on the next Talk press
 function tkEngineNote(){
   const n=$("#tk-note");if(!n||!TK.stt)return;const st=TK.stt,l=(st.languages||[]).join(", ");
   const base="Your words go to the AI you choose below, the same as anything else you ask it. ";
@@ -346,8 +349,11 @@ async function tkPoll(){
   if(TK.polling||!TK.live)return;
   if(typeof TAB!=="undefined"&&TAB!=="plan"||PL.kind!=="talk"){tkStop();return}        // never leave the microphone open on another tab
   TK.polling=true;
+  const live=TK.live;                                                          // the session this request belongs to
   try{
-    const r=await get("/api/speech/live/events?since="+TK.live.n);TK.live.n=r.next;
+    const r=await get("/api/speech/live/events?since="+live.n);
+    if(TK.live!==live)return;                                                  // stopped (or restarted) meanwhile: old words must not reach the new session
+    live.n=r.next;
     for(const ev of r.events)tkLiveEvent(ev);
     if(!r.running&&TK.listening&&TK.mode==="live"){tkStop();tkSay("Listening stopped. Press Talk to start again.","mute")}
   }catch(e){}finally{TK.polling=false}}
@@ -367,7 +373,8 @@ function tkFlushPending(){
 function tkSpeak(text,done){
   if(!TK.speak||!window.speechSynthesis){done&&done();return}
   const u=new SpeechSynthesisUtterance(String(text).replace(/[*_`#>]/g,""));u.lang=TK.lang;TK.speaking=true;
-  u.onend=u.onerror=()=>{TK.speaking=false;TK.muteUntil=Date.now()+700;done&&done()};speechSynthesis.speak(u)}
+  if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{});     // the recognizer would hear the voice: the server drops what it makes of it
+  u.onend=u.onerror=()=>{TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});done&&done()};speechSynthesis.speak(u)}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
   n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
