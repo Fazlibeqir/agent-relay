@@ -312,7 +312,7 @@ while true; do
   IFS='|' read -r rec_p rec_m rec_e < <(python relay-pick.py rec "$TASK_FILE" . 2>/dev/null | tr -d '\r')
   if [ -n "${rec_p:-}" ]; then
     ok_rec=1
-    { [ "$rec_p" = "$S_REVIEWER_PROVIDER" ] && { [ -z "${rec_m:-}" ] || [ "$rec_m" = "$S_REVIEWER_MODEL" ]; }; } && { ok_rec=0; log "round $round — recommended $rec_p ${rec_m:-} skipped: the reviewer must be a different model"; }
+    { [ "${S_SOLO:-0}" != 1 ] && [ "$rec_p" = "$S_REVIEWER_PROVIDER" ] && { [ -z "${rec_m:-}" ] || [ "$rec_m" = "$S_REVIEWER_MODEL" ]; }; } && { ok_rec=0; log "round $round — recommended $rec_p ${rec_m:-} skipped: the reviewer must be a different model"; }
     case "$rec_p" in
       claude) command -v "${CLAUDE_BIN:-claude}" >/dev/null 2>&1 || ok_rec=0;;
       codex) [ -n "${CODEX_BIN:-}" ] || ok_rec=0;;

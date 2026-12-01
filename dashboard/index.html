@@ -291,7 +291,7 @@ function fastPoll(){FAST=Date.now()+600000}
 async function refreshSetup(){SETUP=await get("/api/setup");if(MODE==="setup"&&STEP===1)drawTools();if(MODE==="dash")drawDashTools()}
 function stepTools(){
   $("#step").innerHTML=`<div class="card"><h3>1. Your AI tools</h3>
-    <div class="mute">The relay needs at least two different AIs: one builds, a second one checks the work. Install what is missing and sign in. Anything marked optional can wait.</div>
+    <div class="mute">One AI is enough. Two work better: one builds and a different one checks the work. With only one, the relay runs in solo mode: the same AI builds and reviews, the tests still run and you keep the final say. Install what you want and sign in. Anything marked optional can wait.</div>
     <div id="toolsbox">Checking AI tools…</div><div id="toolsmsg" style="margin-top:10px"></div>
     <details style="margin-top:10px"><summary><b>Add another AI</b> <span class="mute small">Antigravity, Gemini CLI, Aider, anything with a command-line tool</span></summary><div id="customarea1"></div></details>
     <div class="nav"><span></span><button id="next1" class="pri">Continue</button></div></div>`;
@@ -1058,7 +1058,7 @@ async function loadSettings(){
   for(const p of s.providers){if(!CAT[p])CAT[p]={models:[],efforts:[]}}
   $("#setmsg").innerHTML=(s.errors||[]).map(x=>`<div class="bad">✗ ${esc(x)}</div>`).join("")+(s.warnings||[]).map(x=>`<div class="warnc">${esc(x)}</div>`).join("");
   const fm=e.models||{},N=[1,2,3,5,10,15,20,30,50];
-  $("#setform").innerHTML=ROLES.map(([r,l])=>{const v=e.roles[r]||{provider:"none"};
+  $("#setform").innerHTML=`<div class="srow"><b>One AI only</b><span style="grid-column:2/-1"><label><input type="checkbox" id="solo" ${e.solo?"checked":""}> Solo mode: one AI does every role, including reviewing its own work</label> <span class="warnc small">Less safe than two AIs: the tests still run and the HUMAN checks stay yours.</span><br>${(s.builtin||[]).map(p=>`<button type="button" data-solo="${esc(p)}">Use ${esc(p)} for everything</button>`).join(" ")}</span></div>`+ROLES.map(([r,l])=>{const v=e.roles[r]||{provider:"none"};
     return `<div class="srow"><b>${l}</b><select id="p_${r}" aria-label="${l} AI">${optList(["none",...s.providers],v.provider||"none")}</select><select id="m_${r}" aria-label="${l} model"></select><select id="e_${r}" aria-label="${l} reasoning"></select></div>`}).join("")
   +`<div class="srow"><b>Builder backups</b><span style="grid-column:2/-1">${["copilot","opencode","codex"].map(f=>`<label style="margin-right:12px"><input type="checkbox" id="fb_${f}" ${e.fallbackBuilders.includes(f)?"checked":""}> ${f}</label>`).join("")} · max backup calls per day <select id="fbmax" aria-label="Most backup calls per day">${N.map(n=>`<option ${n===e.fallbackMaxPerDay?"selected":""}>${n}</option>`).join("")}${N.includes(e.fallbackMaxPerDay)?"":`<option selected>${e.fallbackMaxPerDay}</option>`}</select></span></div>
    ${["dispatcher","reviewer"].map(role=>{const selected=(e.fallbackRoles||{})[role]||[];
@@ -1076,7 +1076,12 @@ async function loadSettings(){
   const jr=()=>{$("#judgerow").style.opacity=document.querySelector("[name=apmode]:checked").value==="auto"?1:.45};document.querySelectorAll("[name=apmode]").forEach(r=>r.onchange=jr);jr();
   ROLES.forEach(([r])=>{const v=e.roles[r]||{provider:"none"};fillRole(r,v.model||(r==="builder"?"auto":""),v.effort||(r==="builder"?"auto":""));
     $("#p_"+r).onchange=()=>fillRole(r,"","");$("#m_"+r).onchange=()=>{fillRole(r,$("#m_"+r).value,$("#e_"+r).value)}});
-  $("#setnote").textContent="Backups run in the order shown. Review skips any model used to build the current round. The daily cap covers backup calls across all roles.";
+  document.querySelectorAll("[data-solo]").forEach(b=>b.onclick=async()=>{const p=b.dataset.solo;
+    if(window.SETDIRTY&&!await RelayDialog.ask({heading:"Discard unsaved changes?",detail:"This replaces the dispatcher, builder and reviewer with "+p+" and saves.",action:"Discard and continue"}))return;
+    const r=await post("/api/settings/solo",{provider:p});
+    $("#setmsg").innerHTML=r.saved?'<div class="ok">✓ solo mode: '+esc(p)+' does every role, one task at a time</div>':(r.errors||[]).map(x=>`<div class="bad">✗ ${esc(x)}</div>`).join("");
+    if(r.saved)loadSettings()});
+  $("#setnote").textContent="Backups run in the order shown. "+(e.solo?"Solo mode is on, so the same AI may review what it built.":"Review skips any model used to build the current round.")+" The daily cap covers backup calls across all roles.";
   if(!catalog)$("#setmsg").insertAdjacentHTML("beforeend",'<div class="warnc">Model discovery timed out. Current settings are available; Reload retries discovery.</div>')}
 async function saveSettings(){
   const roles={};
@@ -1088,6 +1093,7 @@ async function saveSettings(){
   body.limits=Object.fromEntries(Array.from(document.querySelectorAll("[data-limit]")).map(input=>[input.dataset.limit,Number(input.value)]));
   body.models=Object.assign({},(SET.file&&SET.file.models)||{},{copilot:$("#fm_copilot").value,opencode:$("#fm_opencode").value});
   const jp=$("#p_judge").value;body.approvals={mode:document.querySelector("[name=apmode]:checked").value,autoSecrets:$("#ap_secrets").checked,judge:{provider:jp,model:(jp==="reviewer"||$("#m_judge").disabled)?"auto":($("#m_judge").value||"auto"),effort:(jp==="reviewer"||$("#e_judge").disabled)?"auto":($("#e_judge").value||"auto")}};
+  body.solo=!!$("#solo").checked;
   const j=await post("/api/settings",body);
   $("#setmsg").innerHTML=j.saved?'<div class="ok">✓ saved: used from the next agent call</div>':(j.errors||[]).map(x=>`<div class="bad">✗ ${esc(x)}</div>`).join("");
   if(j.saved)loadSettings()}
@@ -1099,7 +1105,14 @@ async function startRelay(){
   if(WZ.project.localWorkspace){
     const setup=await get("/api/setup").catch(()=>null);
     if(setup)SETUP=setup;
-    if(!setup||usableAIs().length<2)return {ok:false,error:"Open AIs & settings and connect two AI tools. One builds and the other reviews."};
+    const ais=usableAIs();
+    if(!setup||ais.length<1)return {ok:false,error:"Open AIs & settings and connect at least one AI tool."};
+    if(ais.length===1){
+      const cur=await get("/api/settings").catch(()=>null);
+      if(cur&&!(cur.effective||{}).solo){
+        if(!await RelayDialog.ask({heading:"Run with one AI?",detail:ais[0].name+" is the only AI connected. In solo mode it plans, builds and reviews its own work. The tests still run and you keep the HUMAN checks, but a mistake it makes can pass its own review. Connect a second AI later for a real second opinion.",action:"Use "+ais[0].name+" for everything"}))return {ok:false,needsDecision:"solo"};
+        const s=await post("/api/settings/solo",{provider:ais[0].id});
+        if(!s.saved)return {ok:false,error:(s.errors||["Could not turn solo mode on."]).join(" ")}}}
     const missing=(WZ.project.requires||[]).filter(item=>!item.found);
     if(missing.length){FORM.workspacePlan=true;MODE="setup";STEP=3;apply();drawPlanDone();return {ok:false,needsDecision:"tools"}}
   }

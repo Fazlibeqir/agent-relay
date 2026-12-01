@@ -11,6 +11,7 @@ limit_wait() {
 S_DISPATCHER_PROVIDER=claude; S_DISPATCHER_MODEL=claude-sonnet-5-5; S_DISPATCHER_EFFORT=high
 S_BUILDER_PROVIDER=codex; S_BUILDER_MODEL=auto; S_BUILDER_EFFORT=auto
 S_REVIEWER_PROVIDER=claude; S_REVIEWER_MODEL=claude-sonnet-5-5; S_REVIEWER_EFFORT=high
+S_SOLO=0
 S_CLEANER_PROVIDER=none; S_FALLBACKS="copilot opencode"; S_FALLBACK_MAX=10
 S_DISPATCHER_FALLBACKS="codex copilot opencode"; S_REVIEWER_FALLBACKS="copilot opencode codex"
 S_MODE=serial; S_PARALLEL_WORKERS="codex copilot opencode"
@@ -48,7 +49,8 @@ cfg_load() {
   if [ -s "$msgs" ] && [ "$(cat "$msgs")" != "$LAST_CFG_MSG" ]; then LAST_CFG_MSG=$(cat "$msgs"); while IFS= read -r l; do log "$l"; done < "$msgs"; fi
   [ "$msgs" = ".relay-settings.err" ] || : > "$msgs"
   # the task's own recommendation (relay-files.sh sets TASK_BUILDER_*) applies while the builder model in the settings is 'auto'
-  if [ -n "${TASK_BUILDER_PROVIDER:-}" ] && [ "$S_BUILDER_MODEL" = auto ]; then
+  # (not in solo mode: the one AI the person has does the building, whatever a task recommends)
+  if [ -n "${TASK_BUILDER_PROVIDER:-}" ] && [ "$S_BUILDER_MODEL" = auto ] && [ "${S_SOLO:-0}" != 1 ]; then
     S_BUILDER_PROVIDER=$TASK_BUILDER_PROVIDER; S_BUILDER_MODEL=${TASK_BUILDER_MODEL:-auto}; S_BUILDER_EFFORT=${TASK_BUILDER_EFFORT:-auto}
   fi
 }
@@ -227,6 +229,7 @@ builder_run() {  # builder_run <prompt> — the builder role (settings), then th
 # claude -p gets one turn: tools that wait or schedule for later would end it before the work is done.
 reviewer_independent() {
   local provider=$1 model=$2 built_provider built_model
+  [ "${S_SOLO:-0}" = 1 ] && return 0   # solo mode: one AI plays every role, so it may review its own build
   if [ -s relay-builder.identity ]; then
     while IFS='|' read -r built_provider built_model; do
       if [ "$provider" = "$built_provider" ] && { [ "$model" = auto ] || [ "$built_model" = auto ] || [ "$model" = "$built_model" ]; }; then return 1; fi

@@ -123,6 +123,17 @@ These defaults apply to newly created projects. Existing projects keep their loc
 
 Run regression tests with `python -m unittest discover -s tests -v` (requires Bash / Git Bash). Provider commands are mocked; the tests do not spend AI usage or change a project.
 
+## Working with one AI (solo mode)
+
+Relay does not need two AIs. With only one connected, press **Use <AI> for everything** under AIs & settings (or accept the offer when you press Start). The dispatcher, builder and reviewer then all use that AI, with a named model, and tasks run one at a time.
+
+- What changes: the same AI may review what it built. Normally Relay refuses this, because a second AI catches mistakes the first one makes. In solo mode the review is marked **solo** (state and review card) and a warning shows in settings.
+- What stays the same: the test command still runs and must pass, the review still needs retained test evidence, and HUMAN gates are never ticked by an AI. You keep the final say.
+- Turn it on by hand with `"solo": true` in `relay.settings.json`. Without it, one AI in both the builder and reviewer roles is a settings error that points to solo mode.
+- When you add a second AI later, set the reviewer to the other AI and turn solo off.
+- Parallel mode needs two or more builders, so it is switched off in solo mode.
+- Projects with their own runner script need **Update Relay** to get solo mode.
+
 ## Parallel mode
 
 The **Work mode** switch on the Overview tab chooses between *One task at a time* (the default) and *In parallel*. In parallel mode the primary AI (the dispatcher) reads the open tasks and
@@ -167,7 +178,7 @@ Reviewers can attach footage from the tested build with `python relay-runtime.py
 
 The activity panel shows requested and reported models, timing, exit status, changed files, routing skips and recovery events. Relay reads Claude's startup event and Codex's startup model and reported reroutes. When a tool leaves the reported model blank, a selected model ID can still be used for comparison. Aliases such as **Auto** need a reported model.
 
-For local projects, a reviewer must use a different known model from every builder that may have changed the result. If a reviewer uses a matching or unidentified model, Relay restores the task and review notes and tries the next reviewer. If the builder's model is unidentified, Relay pauses review and explains why in **Technical details**. Configured model IDs and CLI output are the available evidence. Providers may conceal backend routing.
+For local projects, a reviewer must use a different known model from every builder that may have changed the result (unless solo mode is on: see Working with one AI). If a reviewer uses a matching or unidentified model, Relay restores the task and review notes and tries the next reviewer. If the builder's model is unidentified, Relay pauses review and explains why in **Technical details**. Configured model IDs and CLI output are the available evidence. Providers may conceal backend routing.
 
 Automatic review requires a successful executed test command, its retained log and matching code/commit. The guard restores deleted or changed HUMAN/OWNER gates and rejects invented completed gates. This does not prove the test suite is sufficient; human checks remain yours.
 
