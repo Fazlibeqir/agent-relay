@@ -278,7 +278,8 @@ function tkLog(){
 function drawTalk(){
   const box=$("#pl-talk");if(!box)return;
   if(!TK.lang)TK.lang=tkStore("lang")||((navigator.language||"en-US").startsWith("sq")?"sq-AL":(navigator.language||"").startsWith("mk")?"mk-MK":"en-US");
-  TK.speak=tkStore("speak")==="1";
+  TK.speak=tkStore("speak")!=="0";                  // on unless the owner turned it off: a spoken conversation should answer aloud
+  if(window.speechSynthesis)speechSynthesis.getVoices();                            // the browser loads its voice list on the first call; ask now so it is ready when the first reply arrives
   box.innerHTML=`<div id="tk-log" class="tklog" role="log" aria-live="polite" aria-label="Conversation"></div>
     <div class="row2" style="margin-top:10px;flex-wrap:nowrap">
       <button id="tk-mic" class="pri micbtn" type="button" aria-pressed="false" ${tkSupported()?"":'title="Voice input is not available in this window"'}><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg> <span>Talk</span></button>
@@ -341,6 +342,8 @@ function tkReplyLang(text,fallback){                    // the language of the r
   if(/[\u00eb\u00e7\u00cb\u00c7]|\b(\u00ebsht\u00eb|dhe|nuk|p\u00ebr|nj\u00eb|q\u00eb|jam|mir\u00eb|faleminderit)\b/i.test(text))return"sq";
   return !fallback||fallback==="auto"?"en":String(fallback).split("-")[0].toLowerCase()}
 function tkPickVoice(voices,code){return(voices||[]).find(v=>String(v.lang).toLowerCase().startsWith(code))||null}
+/* The voice for a language; when Windows has none for it, an English one reads it (and the owner is told once), so a reply is never silent while voices exist. */
+function tkVoicePick(voices,code){const exact=tkPickVoice(voices,code);return exact?{voice:exact,exact:true}:{voice:tkPickVoice(voices,"en")||(voices||[])[0]||null,exact:false}}
 function tkVadNew(floor){                               // floor: the room's noise level from earlier, so the next sentence needs no new calibration
   return floor?{total:0.4,noise:[],floor,started:false,quiet:0,speech:0}:{total:0,noise:[],floor:0.015,started:false,quiet:0,speech:0}}
 function tkVadStep(st,rms,seconds){                      // returns "wait", "end" (spoke, then paused), "nospeech" or "max"
@@ -455,12 +458,15 @@ async function tkWhisperStart(){
 function tkFlushPending(){
   if(TK.busy||!TK.pending||!TK.pending.length)return;
   const box=$("#tk-text");if(!box)return;box.value=tkClean(TK.pending.join(" "));TK.pending=[];tkSend()}
+function tkVoice(code){return tkVoicePick((window.speechSynthesis&&speechSynthesis.getVoices())||[],code)}
+function tkVoiceTell(code,haveAny){
+  if(TK.noVoiceTold)return;TK.noVoiceTold=true;const name={sq:"Albanian",mk:"Macedonian"}[code]||code;
+  tkSay(haveAny?"No "+name+" voice is installed in Windows, so replies are read with an English voice and the pronunciation will be off. Add one in Settings > Time & language > Speech.":"Windows reports no voices at all, so replies cannot be read aloud. Add one in Settings > Time & language > Speech.","warn")}
 function tkSpeak(text,done){
   if(!TK.speak||!window.speechSynthesis){done&&done();return}
-  const code=tkReplyLang(text,TK.lang),voice=tkPickVoice(speechSynthesis.getVoices(),code);
-  if(!voice){
-    if(!TK.noVoiceTold)tkSay("No "+({sq:"Albanian",mk:"Macedonian"}[code]||code)+" voice is installed in Windows, so this reply is not read aloud. Add one in Settings > Time & language > Speech, or read the text.","warn");
-    TK.noVoiceTold=true;done&&done();return}
+  const code=tkReplyLang(text,TK.lang),pick=tkVoice(code),voice=pick.voice;
+  if(!voice||!pick.exact)tkVoiceTell(code,!!voice);
+  if(!voice){done&&done();return}
   const parts=tkSplitSentences(String(text).replace(/[*_`#>]/g,""));let i=0,ended=false;
   TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{});
   const finish=()=>{if(ended)return;ended=true;TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});done&&done()};
@@ -474,10 +480,9 @@ function tkSayQueue(sentence){
 function tkSayNext(){
   const sq=TK.sq;if(!sq)return;
   if(!sq.q.length){sq.busy=false;if(TK.speaking){TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});sq.after&&sq.after();sq.after=null}return}
-  const s=sq.q.shift(),code=tkReplyLang(s,TK.lang),voice=tkPickVoice(speechSynthesis.getVoices(),code);
-  if(!voice){
-    if(!TK.noVoiceTold)tkSay("No "+({sq:"Albanian",mk:"Macedonian"}[code]||code)+" voice is installed in Windows, so this reply is not read aloud. Add one in Settings > Time & language > Speech, or read the text.","warn");
-    TK.noVoiceTold=true;tkSayNext();return}
+  const s=sq.q.shift(),code=tkReplyLang(s,TK.lang),pick=tkVoice(code),voice=pick.voice;
+  if(!voice||!pick.exact)tkVoiceTell(code,!!voice);
+  if(!voice){tkSayNext();return}
   if(!TK.speaking){TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{})}
   sq.busy=true;const u=new SpeechSynthesisUtterance(s.replace(/[*_`#>]/g,""));u.voice=voice;u.lang=voice.lang;u.rate=0.95;
   u.onend=u.onerror=()=>{if(!TK.speaking){sq.q=[];sq.busy=false;return}tkSayNext()};speechSynthesis.speak(u)}

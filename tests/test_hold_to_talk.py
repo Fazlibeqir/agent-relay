@@ -96,9 +96,15 @@ class Voices(unittest.TestCase):
         out = node("const v=[{lang:'en-US',name:'David'},{lang:'sq-AL',name:'Anila'}];console.log(JSON.stringify([tkPickVoice(v,'sq').name,tkPickVoice(v,'mk')]))")
         self.assertEqual(json.loads(out), ["Anila", None])
 
-    def test_without_a_voice_for_the_language_it_says_so_instead_of_reading_it_in_english(self):
-        self.assertIn("voice is installed in Windows, so this reply is not read aloud", JS)
-        self.assertIn("speechSynthesis.getVoices()", JS)
+    def test_without_a_voice_for_the_language_an_english_one_reads_it_and_the_owner_is_told_once(self):
+        out = node("const v=[{lang:'en-US',name:'David'}];console.log(JSON.stringify([tkVoicePick(v,'sq'),tkVoicePick(v,'en')]))")
+        self.assertEqual(json.loads(out), [{"voice": {"lang": "en-US", "name": "David"}, "exact": False}, {"voice": {"lang": "en-US", "name": "David"}, "exact": True}])
+        self.assertIn("No \"+name+\" voice is installed in Windows, so replies are read with an English voice", JS)
+        self.assertIn("Windows reports no voices at all", JS)
+
+    def test_replies_are_read_aloud_unless_the_owner_turned_it_off_and_voices_are_loaded_early(self):
+        self.assertIn('TK.speak=tkStore("speak")!=="0"', JS)
+        self.assertIn("speechSynthesis.getVoices();", JS)
 
 
 class HoldSpace(unittest.TestCase):
