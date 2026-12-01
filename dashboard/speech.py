@@ -10,8 +10,12 @@ streams what it hears to the page as it happens:
 
 The page starts it once, polls /api/speech/live/events a few times a second, and stops it when the person turns Talk off. A watchdog stops it (and
 closes the microphone) when the page stops polling. Nothing is recorded or kept. Windows' recognizer only understands the languages Windows has a
-recognizer for; the page is told which."""
-import atexit, json, os, pathlib, re, subprocess, sys, tempfile, threading, time
+recognizer for; the page is told which.
+
+Other languages (Albanian, Macedonian, ...) use an optional add-on the person sets up once: whisper.cpp (a small program) and one Whisper model, downloaded
+to the app's own folder, checked against the checksums pinned below, and run on this computer. The page records the microphone, cuts the recording at the
+pauses and sends each sentence here as a small WAV file."""
+import atexit, hashlib, http.client, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.request, uuid, zipfile
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 IDLE_STOP_SECONDS = 30           # no page asking for events: close the microphone
@@ -113,7 +117,260 @@ def supports(lang, langs=None):
 
 def status(lang=""):
     langs = languages()
-    return {"ok": True, "engine": "windows" if langs else "", "languages": langs, "ready": bool(langs) and (not lang or supports(lang, langs)), "live": LIVE.running()}
+    windows = bool(langs) and (not lang or supports(lang, langs))
+    whisper = whisper_installed() and (not lang or whisper_supports(lang))
+    return {"ok": True, "engine": "windows" if windows else "whisper" if whisper else "", "languages": langs, "ready": windows or whisper, "live": LIVE.running(),
+            "whisper": whisper_info(), "whisperCanServe": bool(not lang or whisper_supports(lang))}
+
+
+# ---------------------------------------------------------------- the Whisper add-on (languages Windows cannot recognise)
+WHISPER = {
+    "binary": {"name": "whisper-bin-x64.zip", "bytes": 9168428,
+               "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+               "sha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b"},
+    "model": {"name": "ggml-small-q5_1.bin", "bytes": 190085487,
+              "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+              "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"},
+}
+WHISPER_LANGS = ("sq", "mk", "en", "de", "tr", "fr", "it", "es", "sr", "bg", "hr", "bs", "el", "ru", "uk", "pt", "nl", "pl", "ro", "hu", "cs", "sl", "sk", "ar")
+MAX_WAV_BYTES = 16000 * 2 * 60 + 4096              # one sentence, 16 kHz, 16 bit, mono, at most a minute
+WHISPER_TIMEOUT = 180
+_install = {"state": "idle", "step": "", "done": 0, "total": 0, "error": ""}
+_install_lock = threading.Lock()
+
+
+def whisper_dir():
+    import appapi
+    return pathlib.Path(appapi.APPDATA) / "speech" / "whisper"
+
+
+def whisper_paths():
+    """(whisper-cli, model) when the add-on is set up, else (None, None)."""
+    d = whisper_dir()
+    cli = next((p for p in d.rglob("whisper-cli.exe")), None) if d.is_dir() else None
+    model = d / WHISPER["model"]["name"]
+    return (cli, model) if cli and model.is_file() and model.stat().st_size == WHISPER["model"]["bytes"] else (None, None)
+
+
+def whisper_installed():
+    return whisper_paths()[0] is not None
+
+
+def whisper_supports(lang):
+    return (lang or "").split("-")[0].lower() in WHISPER_LANGS
+
+
+def whisper_info():
+    total = WHISPER["binary"]["bytes"] + WHISPER["model"]["bytes"]
+    with _install_lock:
+        inst = dict(_install)
+    return {"installed": whisper_installed(), "downloadBytes": total, "files": [
+        {"name": WHISPER[k]["name"], "bytes": WHISPER[k]["bytes"], "url": WHISPER[k]["url"], "sha256": WHISPER[k]["sha256"]} for k in ("binary", "model")], "install": inst}
+
+
+def _set(**kw):
+    with _install_lock:
+        _install.update(kw)
+
+
+def _download(item, dest, step):
+    """Stream one pinned file to dest, checking its checksum as it arrives. Raises ValueError when it is not exactly the file that was pinned."""
+    if not item["url"].startswith("https://"): raise ValueError("refusing a download that is not https")
+    h = hashlib.sha256(); got = 0
+    req = urllib.request.Request(item["url"], headers={"User-Agent": "AgentRelay-speech-setup"})
+    part = dest.with_suffix(dest.suffix + ".part")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk: break
+                f.write(chunk); h.update(chunk); got += len(chunk)
+                _set(step=step, done=got, total=item["bytes"])
+                if got > item["bytes"] * 1.05: raise ValueError("%s is larger than expected" % item["name"])
+        if got != item["bytes"] or h.hexdigest() != item["sha256"]:
+            raise ValueError("%s does not match the file this version of Agent Relay expects (got %d bytes). Nothing was installed." % (item["name"], got))
+        os.replace(str(part), str(dest))
+    finally:
+        try: part.unlink()
+        except OSError: pass
+
+
+def _unzip(archive, folder):
+    root = folder.resolve()
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            target = (folder / info.filename).resolve()
+            if root != target and root not in target.parents: raise ValueError("the archive tries to write outside its folder")
+        z.extractall(folder)
+
+
+def _install_worker():
+    d = whisper_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        zip_path = d / WHISPER["binary"]["name"]
+        _download(WHISPER["binary"], zip_path, "Downloading the speech program (whisper.cpp)")
+        _set(step="Unpacking the speech program", done=0, total=0)
+        _unzip(zip_path, d / "bin")
+        try: zip_path.unlink()
+        except OSError: pass
+        _download(WHISPER["model"], d / WHISPER["model"]["name"], "Downloading the Albanian/Macedonian/multilingual speech model")
+        if not whisper_installed(): raise ValueError("the speech program was not found after unpacking")
+        _set(state="done", step="Ready", error="")
+    except (ValueError, OSError, zipfile.BadZipFile) as ex:
+        _set(state="error", step="", error=str(ex))
+    except Exception as ex:                                   # a network error of any kind must end in a message, not a stuck page
+        _set(state="error", step="", error="Download failed: %s" % ex)
+
+
+def whisper_install():
+    """Start the one-time download (in the background). Returns at once; the page polls whisper_info()["install"]."""
+    if sys.platform != "win32": return {"ok": False, "error": "The Whisper add-on is set up for Windows only for now."}
+    if whisper_installed(): return {"ok": True, "state": "done"}
+    with _install_lock:
+        if _install["state"] == "downloading": return {"ok": True, "state": "downloading"}
+        _install.update(state="downloading", step="Starting", done=0, total=0, error="")
+    threading.Thread(target=_install_worker, daemon=True).start()
+    return {"ok": True, "state": "downloading"}
+
+
+class WhisperServer:
+    """whisper.cpp's own small web server, kept running on this computer only (127.0.0.1, a free port) so the model is loaded once instead of for every sentence.
+    It starts on the first sentence, stops after ten idle minutes and when the app closes. If it cannot start, each sentence is done with the command line program."""
+    IDLE_SECONDS = 600
+
+    def __init__(self):
+        self.proc = None; self.port = 0; self.last_used = 0.0; self.lock = threading.Lock(); self.watch = None
+
+    def running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def _free_port(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+
+    def ensure(self):
+        """Start it if needed. Returns the port, or 0 when it could not be started."""
+        with self.lock:
+            if self.running(): return self.port
+            cli, model = whisper_paths()
+            server = cli.with_name("whisper-server.exe") if cli else None
+            if not server or not server.is_file(): return 0
+            port = self._free_port()
+            args = [str(server), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-t", str(max(2, (os.cpu_count() or 4) // 2)), "-nt", "-l", "auto"]
+            try:
+                self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, cwd=str(server.parent))
+            except OSError:
+                self.proc = None; return 0
+            self.port = port
+            for _ in range(120):                                    # the model takes a few seconds to load
+                if self.proc.poll() is not None: self.proc = None; return 0
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.5): break
+                except OSError: time.sleep(0.5)
+            else:
+                self.stop_locked(); return 0
+            self.last_used = time.time()
+            if not self.watch or not self.watch.is_alive():
+                self.watch = threading.Thread(target=self._watch, daemon=True); self.watch.start()
+            return port
+
+    def _watch(self):
+        while self.running():
+            if time.time() - self.last_used > self.IDLE_SECONDS: self.stop(); return
+            time.sleep(10)
+
+    def transcribe(self, wav_bytes, code):
+        """Text for one sentence, or None when the server could not do it."""
+        port = self.ensure()
+        if not port: return None
+        boundary = uuid.uuid4().hex
+        parts = []
+        for k, v in (("temperature", "0.0"), ("response_format", "json"), ("language", code)):
+            parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, k, v)).encode())
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n" % boundary).encode() + wav_bytes + b"\r\n")
+        parts.append(("--%s--\r\n" % boundary).encode())
+        body = b"".join(parts)
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=WHISPER_TIMEOUT)
+            conn.request("POST", "/inference", body, {"Content-Type": "multipart/form-data; boundary=" + boundary})
+            r = conn.getresponse(); data = r.read(); conn.close()
+            if r.status != 200: return None
+            self.last_used = time.time()
+            return str(json.loads(data.decode("utf-8", "replace")).get("text", ""))
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
+
+    def stop_locked(self):
+        p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            try: p.terminate(); p.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                try: p.kill()
+                except OSError: pass
+
+    def stop(self):
+        with self.lock: self.stop_locked()
+
+
+WHISPER_SERVER = WhisperServer()
+atexit.register(WHISPER_SERVER.stop)
+
+
+_NOISE = re.compile(r"^[\s\[\]\(\)\*\u266a\u266b.,!?-]*$|^\[?(blank_audio|silence|music|applause|noise)\]?$|^\((silence|music|noise|applause)\)$", re.I)
+
+
+def _loudness(data):
+    """Root-mean-square level of a 16 bit WAV, 0 to 1. Whisper invents words for silence, so silent recordings never reach it."""
+    import array, io, wave
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            if w.getsampwidth() != 2: return 1.0
+            frames = w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        return 1.0                                                          # not ours to judge: let the program say what is wrong
+    samples = array.array("h"); samples.frombytes(frames[: len(frames) - len(frames) % 2])
+    if not samples: return 0.0
+    step = samples[::4] if len(samples) > 8000 else samples
+    return (sum(x * x for x in step) / len(step)) ** 0.5 / 32768.0
+
+
+MIN_LOUDNESS = 0.003
+
+
+def whisper_transcribe(data, lang):
+    """Understand one recorded sentence (a 16 kHz mono WAV) with the add-on. Returns {ok, text, engine, lang} or {ok: False, error, code}."""
+    if not data or len(data) > MAX_WAV_BYTES or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        return {"ok": False, "code": "bad-audio", "error": "The recording is empty, too long or not a WAV file."}
+    code = (lang or "en").split("-")[0].lower()
+    if code not in WHISPER_LANGS: return {"ok": False, "code": "language", "error": "The speech add-on does not know %s." % lang}
+    cli, model = whisper_paths()
+    if not cli: return {"ok": False, "code": "not-installed", "error": "The speech add-on is not set up yet."}
+    if _loudness(data) < MIN_LOUDNESS: return {"ok": False, "code": "no-speech", "error": "I could not make out any words."}
+    served = WHISPER_SERVER.transcribe(data, code)
+    if served is not None:
+        text = re.sub(r"\s+", " ", served).strip()
+        if not text or _NOISE.match(text): return {"ok": False, "code": "no-speech", "error": "I could not make out any words."}
+        return {"ok": True, "text": text, "engine": "whisper", "lang": code}
+    fd, name = tempfile.mkstemp(suffix=".wav", prefix="relay-whisper-"); os.close(fd)
+    wav = pathlib.Path(name)
+    try:
+        wav.write_bytes(data)
+        args = [str(cli), "-m", str(model), "-f", str(wav), "-l", code, "-nt", "-np", "-t", str(max(2, (os.cpu_count() or 4) // 2))]
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WHISPER_TIMEOUT, creationflags=NO_WINDOW, cwd=str(cli.parent))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "code": "timeout", "error": "Understanding the recording took too long."}
+        except OSError as ex:
+            return {"ok": False, "code": "failed", "error": "Could not start the speech program: %s" % ex}
+        if r.returncode != 0:
+            return {"ok": False, "code": "failed", "error": "The speech program failed: " + ((r.stderr or r.stdout or "").strip()[-200:] or "no message")}
+        text = re.sub(r"\s+", " ", r.stdout or "").strip()
+        if not text or _NOISE.match(text): return {"ok": False, "code": "no-speech", "error": "I could not make out any words."}
+        return {"ok": True, "text": text, "engine": "whisper", "lang": code}
+    finally:
+        try: wav.unlink()
+        except OSError: pass
 
 
 class Live:

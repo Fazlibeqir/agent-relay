@@ -262,7 +262,7 @@ async function collectUiSnapshot(){
 
 
 /* ------------------------------------------------------------ talk it through: speak or type, the primary AI answers (and asks questions back), and the conversation becomes a plan */
-const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
+const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,wh:null,whisperHeard:false,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
 const TK_LANGS=[["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
 function tkStore(k,v){try{if(v===undefined)return localStorage.getItem("relay.talk."+k);localStorage.setItem("relay.talk."+k,v)}catch(e){return null}}
 function tkSupported(){return !!(window.SpeechRecognition||window.webkitSpeechRecognition)}
@@ -301,7 +301,7 @@ function drawTalk(){
   $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
   $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
 }
-function tkStop(){TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
+function tkStop(){TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.wh){TK.wh.stop();TK.wh=null}if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
 function tkListenWeb(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(TK.listening){tkStop();tkSay("");return}
@@ -321,19 +321,48 @@ function tkListenWeb(){
 }
 /* ------------------------------------------------------------ live voice: the app listens to the microphone itself (Windows' own recognizer) and streams the words here as they are spoken */
 function tkClean(t){return String(t||"").replace(/\s+/g," ").trim()}
+/* SPEECH-PURE-BEGIN */
+function tkRms(f32){let s=0;for(let i=0;i<f32.length;i++)s+=f32[i]*f32[i];return Math.sqrt(s/Math.max(1,f32.length))}
+function tkDownsample(f32,inRate,outRate){
+  if(inRate<=outRate)return f32;
+  const ratio=inRate/outRate,n=Math.floor(f32.length/ratio),out=new Float32Array(n);
+  for(let i=0;i<n;i++){const a=Math.floor(i*ratio),b=Math.min(f32.length,Math.floor((i+1)*ratio));let t=0;for(let j=a;j<b;j++)t+=f32[j];out[i]=t/Math.max(1,b-a)}
+  return out}
+function tkWavBytes(samples,rate){                      // 16 bit mono PCM in a WAV container
+  const n=samples.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf),w=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
+  w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVE");w(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true)}
+  return new Uint8Array(buf)}
+function tkVadNew(floor){                               // floor: the room's noise level from earlier, so the next sentence needs no new calibration
+  return floor?{total:0.4,noise:[],floor,started:false,quiet:0,speech:0}:{total:0,noise:[],floor:0.015,started:false,quiet:0,speech:0}}
+function tkVadStep(st,rms,seconds){                      // returns "wait", "end" (spoke, then paused), "nospeech" or "max"
+  st.total+=seconds;
+  if(st.total<=0.4&&!st.started&&st.noise){st.noise.push(rms);st.floor=Math.max(0.015,3*st.noise.reduce((a,b)=>a+b,0)/st.noise.length);return"wait"}
+  if(rms>st.floor){st.started=true;st.quiet=0;st.speech+=seconds}else if(st.started)st.quiet+=seconds;
+  if(st.started&&st.quiet>=0.9)return"end";
+  if(!st.started&&st.total>8)return"nospeech";
+  if(st.total>25)return"max";
+  return"wait"}
+/* SPEECH-PURE-END */
 async function tkSttStatus(){
   const lang=TK.lang;let r=null;try{r=await get("/api/speech/status?lang="+encodeURIComponent(lang))}catch(e){}
   if(lang!==TK.lang)return;TK.stt=r&&r.ok?r:undefined;tkEngineNote()}      // a failed request is tried again on the next Talk press
 function tkEngineNote(){
   const n=$("#tk-note");if(!n||!TK.stt)return;const st=TK.stt,l=(st.languages||[]).join(", ");
   const base="Your words go to the AI you choose below, the same as anything else you ask it. ";
-  n.textContent=base+(st.ready?"Press Talk once and just speak: your words appear as you say them and are sent when you pause. Listening uses the speech recognizer built into Windows, offline.":
+  n.textContent=base+(st.ready&&st.engine==="whisper"?"Press Talk once and just speak: each sentence is sent when you pause (a second or two to understand it). Listening uses Whisper, which runs on this computer.":
+    st.ready?"Press Talk once and just speak: your words appear as you say them and are sent when you pause. Listening uses the speech recognizer built into Windows, offline.":
+    st.whisperCanServe&&st.whisper&&!st.whisper.installed?"Windows cannot understand this language. Press Talk to set up Whisper (about "+Math.round(st.whisper.downloadBytes/1048576)+" MB, once), which runs on this computer.":
     l?"Windows can listen in "+l+", not in this language: pick that one, or type (Windows+H also dictates into the box).":
     tkSupported()?"Talk uses this window's speech service if it has one.":"Voice input is not available here: type, or press Windows+H to dictate into the box.")}
 async function tkListen(){
   if(TK.listening){tkStop();tkSay("");return}
   if(TK.stt===undefined)await tkSttStatus();
-  if(TK.stt&&TK.stt.ready)return tkLiveStart();
+  const st=TK.stt||{};
+  if(st.ready&&st.engine==="whisper")return tkWhisperStart();
+  if(st.ready)return tkLiveStart();
+  if(!st.ready&&st.whisperCanServe&&st.whisper&&!st.whisper.installed)return tkOfferWhisper();
   if(tkSupported()&&!TK.webBroken){TK.mode="web";TK.loop=true;return tkListenWeb()}
   const l=((TK.stt||{}).languages||[]).join(", ");
   tkSay(l?"Windows can listen in "+l+", not in this language. Pick that language, or type (Windows+H also dictates into the box).":"Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");
@@ -367,6 +396,54 @@ function tkLiveEvent(ev){
     const t=tkClean(ev.text);if(!t)return;
     if(TK.busy){TK.pending.push(t);box.value=tkClean(TK.pending.join(" "));return}          // said while the AI was still answering: sent next
     box.value=t;tkSend()}}
+async function tkOfferWhisper(){
+  const st=TK.stt||{},w=st.whisper||{},mb=Math.round((w.downloadBytes||0)/1048576),name=((TK_LANGS.find(l=>l[0]===TK.lang)||[])[1])||TK.lang;
+  const files=(w.files||[]).map(f=>"• "+f.name+" ("+(f.bytes/1048576).toFixed(1)+" MB) from "+new URL(f.url).hostname).join("\n");
+  const ok=await RelayDialog.ask({heading:"Set up speech for "+name+"?",action:"Download and set up",
+    detail:"Windows cannot understand this language. Agent Relay can use Whisper instead, a speech model that runs on this computer, so nothing you say leaves it.\n\nOne-time download, about "+mb+" MB:\n"+files+"\n\nEach file is checked against a fixed checksum, and nothing is installed if it does not match. It takes a minute or two."});
+  if(!ok)return;
+  tkSay("Starting the download…","mute");
+  let r;try{r=await post("/api/speech/whisper/install",{})}catch(e){r={ok:false,error:e.message}}
+  if(!r.ok){tkSay(r.error||"Could not start the download.","bad");return}
+  for(;;){
+    await sleep(1000);let w2=null;try{w2=await get("/api/speech/whisper")}catch(e){}
+    if(!w2||!w2.ok)continue;const i=w2.install||{};
+    if(i.state==="error"){tkSay("Setup failed: "+i.error,"bad");return}
+    if(i.state==="done"||w2.installed)break;
+    tkSay((i.step||"Working")+(i.total?" … "+Math.round(i.done/1048576)+" of "+Math.round(i.total/1048576)+" MB":"…"),"mute")}
+  TK.stt=undefined;await tkSttStatus();tkSay("Speech is set up. Press Talk.","ok")}
+async function tkWhisperStart(){
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){tkSay("This window cannot use the microphone. Type instead.","bad");return}
+  if(window.speechSynthesis)speechSynthesis.cancel();
+  let stream;try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){tkSay(tkMicError(e),"bad");return}
+  const AC=window.AudioContext||window.webkitAudioContext,ctx=new AC(),src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();
+  mute.gain.value=0;let chunks=[],st=tkVadNew();const lang=TK.lang;TK.pending=[];
+  const send=async(parts,speechSeconds)=>{
+    if(speechSeconds<0.3)return;                                              // a cough or a click is not a sentence
+    const total=parts.reduce((a,c)=>a+c.length,0),all=new Float32Array(total);let o=0;for(const c of parts){all.set(c,o);o+=c.length}
+    const wav=tkWavBytes(tkDownsample(all,ctx.sampleRate,16000),Math.min(16000,ctx.sampleRate));
+    tkSay("Understanding…","mute");
+    let r;try{const res=await fetch("/api/speech/transcribe?lang="+encodeURIComponent(lang),{method:"POST",headers:{"Content-Type":"audio/wav"},body:wav});r=await res.json()}catch(e){r={ok:false,error:e.message}}
+    if(TK.mode!=="whisper")return;
+    if(!r.ok){if(r.code==="no-speech"){tkSay("Listening… just talk. I send it when you pause.","mute");return}tkSay(r.error||"Could not understand that.","bad");return}
+    tkSay("Listening… just talk. I send it when you pause.","mute");
+    const t=tkClean(r.text),box=$("#tk-text");if(!t||!box)return;
+    if(TK.busy){TK.pending.push(t);box.value=tkClean(TK.pending.join(" "));return}
+    box.value=t;tkSend()};
+  proc.onaudioprocess=e=>{
+    if(TK.mode!=="whisper")return;
+    const d=new Float32Array(e.inputBuffer.getChannelData(0));
+    if(TK.speaking||Date.now()<TK.muteUntil){chunks=[];st=tkVadNew(st.floor);return}        // the AI is talking: do not hear it
+    const r=tkVadStep(st,tkRms(d),d.length/ctx.sampleRate);
+    chunks.push(d);if(!st.started&&chunks.length>3)chunks.shift();                            // keep a little before the first word
+    if(r==="end"||r==="max"){const parts=chunks,sp=st.speech;chunks=[];st=tkVadNew(st.floor);send(parts,sp)}
+    else if(r==="nospeech"){chunks=[];st=tkVadNew(st.floor)}
+    else if(st.started&&!TK.whisperHeard){TK.whisperHeard=true;tkSay("Listening… hearing you.","mute")}
+    if(!st.started)TK.whisperHeard=false};
+  src.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+  TK.wh={stop:()=>{try{proc.onaudioprocess=null;proc.disconnect();src.disconnect();stream.getTracks().forEach(t=>t.stop());ctx.close()}catch(e){}}};
+  TK.mode="whisper";TK.listening=true;tkMic();tkSay("Listening… just talk. I send it when you pause.","mute");
+  clearInterval(TK.pollTimer);TK.pollTimer=setInterval(()=>{if(typeof TAB!=="undefined"&&TAB!=="plan"||PL.kind!=="talk")tkStop()},1000)}
 function tkFlushPending(){
   if(TK.busy||!TK.pending||!TK.pending.length)return;
   const box=$("#tk-text");if(!box)return;box.value=tkClean(TK.pending.join(" "));TK.pending=[];tkSend()}
