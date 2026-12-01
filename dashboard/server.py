@@ -201,7 +201,7 @@ def read_settings(relay):
 
 
 # The keys the AIs & settings page shows and sends. Everything else in relay.settings.json (mode, parallel, copilotMonthlyPremium, ...) is set elsewhere.
-MANAGED_SETTINGS = ("roles", "fallbackBuilders", "fallbackRoles", "fallbackMaxPerDay", "idleChores", "capabilities", "limits", "models", "approvals")
+MANAGED_SETTINGS = ("providerLimits", "roles", "fallbackBuilders", "fallbackRoles", "fallbackMaxPerDay", "idleChores", "capabilities", "limits", "models", "approvals")
 
 
 def keep_unmanaged_settings(relay, body):
@@ -647,6 +647,63 @@ ROLE_NOTES = {
     "dispatcher": "Not used by the task-file runner (it picks tasks without an AI). Used by runners that ask an AI to pick the next task.",
     "cleaner": "Reserved: no runner uses a cleaner prompt yet.",
 }
+
+
+IMPORT_MAX_FILES = 300
+
+
+def _front_matter(text):
+    """(meta, body) for a Markdown file that may start with --- front matter. Only name and description are read; nothing in it is ever run."""
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
+    if not text.startswith("---\n"): return {}, text
+    end = text.find("\n---", 4)
+    if end < 0: return {}, text
+    meta = {}
+    for line in text[4:end].split("\n"):
+        if ":" in line and not line.startswith((" ", "\t")):
+            k, v = line.split(":", 1)
+            if k.strip() in ("name", "description"): meta[k.strip()] = v.strip().strip("\"'")
+    return meta, text[end + 4:].lstrip("\n")
+
+
+def import_agents(folder):
+    """The role-like Markdown files in a Claude-style folder (.claude/agents, or an agents folder): [{name, description, file, bytes}]. Read only."""
+    root = pathlib.Path(str(folder or "")).expanduser()
+    if not root.is_dir(): return {"ok": False, "error": "That folder does not exist."}
+    root = root.resolve()
+    base = next((p for p in (root / ".claude" / "agents", root / "agents", root) if p.is_dir() and any(q.suffix == ".md" for q in p.iterdir())), None)
+    if base is None: return {"ok": False, "error": "No agents found: expected a .claude/agents folder of Markdown files."}
+    out = []
+    for p in sorted(base.iterdir())[:IMPORT_MAX_FILES]:
+        if p.suffix != ".md" or p.is_symlink() or not p.is_file(): continue
+        try: raw = p.read_bytes()
+        except OSError: continue
+        if len(raw) > 200_000: continue
+        meta, body = _front_matter(raw.decode("utf-8", "replace"))
+        out.append({"name": meta.get("name") or p.stem, "description": meta.get("description", "")[:200], "file": p.name, "bytes": len(body.encode("utf-8"))})
+    return {"ok": True, "base": str(base), "agents": out}
+
+
+def import_preview(folder, file):
+    """The text a role would get from one imported file: front matter, tool lists and hook wiring dropped, a provenance line added. Nothing is saved here."""
+    scan = import_agents(folder)
+    if not scan["ok"]: return scan
+    base = pathlib.Path(scan["base"])
+    p = (base / str(file)).resolve()
+    if base not in p.parents or p.suffix != ".md" or p.is_symlink() or not p.is_file(): return {"ok": False, "error": "That file is not in the folder."}
+    meta, body = _front_matter(p.read_text(encoding="utf-8", errors="replace"))
+    body = body.strip()
+    warnings = []
+    fences = body.count("```") // 2
+    if fences: warnings.append("%d code block%s: the AI reads them as text; the relay never runs them." % (fences, "" if fences == 1 else "s"))
+    links = len(re.findall(r"https?://", body))
+    if links: warnings.append("%d link%s in the text." % (links, "" if links == 1 else "s"))
+    if re.search(r"allowed-tools|hooks?:|permissions?:", body, re.I): warnings.append("Mentions tools, hooks or permissions of another system. They do nothing here; consider removing those lines.")
+    text = "Role: %s (adapted from %s; front matter dropped)\n\n%s" % (meta.get("name") or p.stem, p.name, body)
+    limit = roles_module().MAX_BYTES
+    if len(text.encode("utf-8")) > limit:
+        return {"ok": False, "error": "This role is %d KB; a role file may be at most %d KB. Pick a shorter one, or import it and trim it." % (len(text.encode("utf-8")) // 1024 + 1, limit // 1024), "warnings": warnings}
+    return {"ok": True, "text": text, "warnings": warnings, "name": meta.get("name") or p.stem}
 
 
 def roles_module():
@@ -1124,6 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 ok, problems = save_settings(self.relay, keep_unmanaged_settings(self.relay, body))
                 return reply({"saved": ok, **problems}, 200 if ok else 400)
+            if path == "/api/roles/import/preview": return reply(import_preview(str(body.get("folder", "")), str(body.get("file", ""))))
             if path == "/api/roles/save":
                 ok, err = roles_write(Handler.relay, str(body.get("role", "")), str(body.get("scope", "project")), str(body.get("text", "")))
                 return reply({"ok": ok, "error": err, **(roles_state(Handler.relay) if ok else {})}, 200 if ok else 400)
@@ -1254,6 +1312,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError: since = 0
                 return reply(speech.LIVE.poll(since))
             if p == "/api/roles": return reply(roles_state(self.relay))
+            if p.startswith("/api/roles/import/scan"):
+                from urllib.parse import parse_qs, urlsplit
+                return reply(import_agents((parse_qs(urlsplit(p).query).get("folder") or [""])[0]))
             if p == "/api/settings": return reply(settings_state(self.relay))
             if p in ("/digest", "/digest/"):
                 if not self.relay: return self._send(200, "<p>Choose a project first.</p>", "text/html; charset=utf-8")

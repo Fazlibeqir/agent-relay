@@ -310,6 +310,9 @@ class Runtime:
         missing = self.requirements(role) - set(capabilities)
         if missing:
             return False, "missing capabilities: " + ", ".join(sorted(missing))
+        allowed = ((cfg.get("providerLimits") or {}).get(provider) or {}).get("allowedRoles") if isinstance(cfg.get("providerLimits"), dict) else None
+        if isinstance(allowed, list) and allowed and role not in allowed:
+            return False, "%s is limited to %s in the settings" % (provider, ", ".join(allowed))
         if role in ("dispatcher", "builder", "reviewer"):
             access = self.project_access()
             status = self.access_status(provider, os.environ.get("RELAY_ACCESS_CLI"), access)
