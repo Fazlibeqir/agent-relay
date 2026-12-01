@@ -488,14 +488,14 @@ async function tkSend(){
   let st;try{st=await post("/api/council/talk/start",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){st={ok:false,error:e.message}}
   if(!st.ok){TK.busy=false;tkLog();tkSay(st.error||"The AI did not answer.","bad");if(TK.mode==="live")tkFlushPending();return}
   TK.id=st.id;const bubble={role:"ai",text:"",ai:st.ai,streaming:true};TK.msgs.push(bubble);tkLog();
-  let spoken=0,j=null;const speakingOn=TK.speak&&window.speechSynthesis;
+  let spoken=0,j=null,lost=0;const speakingOn=TK.speak&&window.speechSynthesis;
   for(;;){
     await sleep(350);
-    try{j=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job))}catch(e){continue}
-    if(!j.ok&&!j.done){continue}
-    if(j.text&&j.text!==bubble.text){bubble.text=j.text;tkLog();
-      if(speakingOn){const parts=tkSplitSentences(j.text),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing
-        for(;spoken<complete;spoken++)tkSayQueue(parts[spoken])}}
+    try{j=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job));lost=0}catch(e){if(++lost>=20){j={ok:false,done:true,error:"The app stopped answering while the reply was being written."};break}continue}
+    if(!j.ok&&!j.done){j.done=true}                                 // an explicit failure is final; only a failed request is retried
+    if(j.text&&j.text!==bubble.text){bubble.text=j.text;tkLog()}
+    if(j.text&&j.ok&&speakingOn){const parts=tkSplitSentences(j.text),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing; checked on every poll, the closing marker can arrive alone
+      for(;spoken<complete;spoken++)tkSayQueue(parts[spoken])}
     if(j.done)break}
   TK.busy=false;delete bubble.streaming;
   if(!j.ok){TK.msgs.splice(TK.msgs.indexOf(bubble),1);tkLog();tkSay(j.error||"The AI did not answer.","bad");if(j.id)TK.id=j.id;if(TK.mode==="live")tkFlushPending();return}

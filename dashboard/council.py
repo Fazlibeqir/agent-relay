@@ -750,8 +750,10 @@ def talk_start(relay, tid, text, settings=None, ai=""):
     jid = uuid.uuid4().hex[:10]
     job = {"id": jid, "conv": prep["conv"]["id"], "text": "", "complete": False, "done": False, "ok": False, "error": "", "ai": prep["primary"], "turns": 0, "started": time.time()}
     with TALK_LOCK:
+        if sum(1 for j in TALK_JOBS.values() if not j["done"]) >= 20: return {"ok": False, "error": "Too many replies are being written at once. Wait a moment."}
         TALK_JOBS[jid] = job
-        for old in sorted(TALK_JOBS, key=lambda k: TALK_JOBS[k]["started"])[:-20]: TALK_JOBS.pop(old, None)
+        finished = sorted((k for k in TALK_JOBS if TALK_JOBS[k]["done"]), key=lambda k: TALK_JOBS[k]["started"])       # only finished jobs are ever forgotten
+        for old in finished[:-20]: TALK_JOBS.pop(old, None)
     threading.Thread(target=_talk_run, args=(relay, prep, job), daemon=True).start()
     return {"ok": True, "job": jid, "id": prep["conv"]["id"], "ai": prep["primary"]}
 
@@ -768,10 +770,9 @@ def _talk_run(relay, prep, job):
             try:
                 p.stdin.write(prep["prompt"]); p.stdin.close()
             except OSError: pass
-            deadline = time.time() + TALK_TIMEOUT
+            timer = threading.Timer(TALK_TIMEOUT, p.kill); timer.daemon = True; timer.start()       # ends the wait even when the AI goes quiet with its output still open
             final = ""
             for line in p.stdout:
-                if time.time() > deadline: p.kill(); break
                 try: ev = json.loads(line)
                 except ValueError: continue
                 if ev.get("type") == "stream_event":
@@ -781,15 +782,17 @@ def _talk_run(relay, prep, job):
                         job["text"] = partial_reply(raw)
                         if "REPLY>>>" in raw: job["complete"] = True          # the whole reply is written; the process still takes a few seconds to wind down
                 elif ev.get("type") == "result" and isinstance(ev.get("result"), str): final = ev["result"]
-            p.wait(timeout=10)
+            try: p.wait(timeout=10)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
+            finally: timer.cancel()
             if final: raw = final
             ok_exit = p.returncode == 0
             out = raw
         else:
             code, out = run_ai(primary, prep["found"], prep["model"], prep["effort"], prep["prompt"], prep["scratch"], timeout=TALK_TIMEOUT)
             ok_exit = code == 0
-            if code != 0 and limit_hit(out):
-                job.update(error="%s has hit its usage limit. Try again later or pick another AI." % primary, done=True); return
+        if not ok_exit and limit_hit(out):
+            job.update(error="%s has hit its usage limit. Try again later or pick another AI." % primary, done=True); return
         reply = _extract_reply(out) if ok_exit else ""
         if not reply:
             job.update(error=("The AI did not answer: " + out[-300:]) if out else "The AI did not answer.", done=True); return
@@ -804,7 +807,7 @@ def _talk_run(relay, prep, job):
 
 def talk_poll(jid):
     job = TALK_JOBS.get(jid or "")
-    if not job: return {"ok": False, "error": "unknown job"}
+    if not job: return {"ok": False, "done": True, "error": "unknown job (the app was restarted while the reply was being written; ask again)"}
     return {"ok": job["ok"] or not job["done"], "text": job["text"], "complete": job["complete"] or job["done"], "done": job["done"], "error": job["error"], "id": job["conv"], "ai": job["ai"], "turns": job["turns"]}
 
 

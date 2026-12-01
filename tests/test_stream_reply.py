@@ -104,7 +104,44 @@ class Job(unittest.TestCase):
 
     def test_nothing_to_say_or_an_unknown_job_is_refused(self):
         self.assertFalse(council.talk_start(self.project, "", "  ")["ok"])
-        self.assertFalse(council.talk_poll("nope")["ok"])
+        gone = council.talk_poll("nope")
+        self.assertEqual((gone["ok"], gone["done"]), (False, True))       # final: the page must stop polling
+
+    def test_a_running_job_is_never_forgotten_and_too_many_are_refused(self):
+        council.TALK_JOBS.clear()
+        for i in range(20): council.TALK_JOBS["run%d" % i] = {"done": False, "started": i}
+        council.TALK_JOBS["old"] = {"done": True, "started": -1}
+        r = council.talk_start(self.project, "", "hello", settings={}, ai="claude")
+        self.assertFalse(r["ok"])
+        self.assertIn("Too many", r["error"])
+        self.assertTrue(all("run%d" % i in council.TALK_JOBS for i in range(20)))
+        council.TALK_JOBS.clear()
+
+    def test_a_usage_limit_from_claude_is_explained(self):
+        lines = [json.dumps({"type": "result", "result": "Claude usage limit reached"}) + "\n"]
+        with mock.patch.object(council.subprocess, "Popen", return_value=FakeProc(lines, code=1)):
+            r = council.talk_start(self.project, "", "hello", settings={}, ai="claude")
+            done = self.wait(r["job"])
+        self.assertIn("usage limit", done["error"])
+        self.assertNotIn("did not answer", done["error"])
+
+    def test_a_silent_ai_is_stopped_at_the_deadline(self):
+        killed = []
+        class Silent(FakeProc):
+            def __init__(self):
+                super().__init__([], code=-9)
+                def gen():
+                    deadline = time.time() + 5
+                    while not killed and time.time() < deadline: time.sleep(0.02)       # stdout stays open and quiet until the timer kills the process
+                    return
+                    yield
+                self.stdout = gen()
+            def kill(self): killed.append(1)
+        with mock.patch.object(council, "TALK_TIMEOUT", 0.2), mock.patch.object(council.subprocess, "Popen", return_value=Silent()):
+            r = council.talk_start(self.project, "", "hello", settings={}, ai="claude")
+            done = self.wait(r["job"])
+        self.assertTrue(killed)
+        self.assertFalse(done["ok"])
 
 
 class Page(unittest.TestCase):
@@ -115,6 +152,11 @@ class Page(unittest.TestCase):
 
     def test_the_last_sentence_is_spoken_as_soon_as_the_reply_is_complete(self):
         self.assertIn("(j.done||j.complete)?parts.length", JS)
+
+    def test_polling_stops_on_a_final_error_and_sentences_are_checked_on_every_poll(self):
+        self.assertIn("if(!j.ok&&!j.done){j.done=true}", JS)
+        self.assertIn("if(++lost>=20)", JS)
+        self.assertIn("if(j.text&&j.ok&&speakingOn)", JS)
 
     def test_pressing_space_clears_what_is_queued_to_be_spoken(self):
         self.assertIn("TK.sq.q=[]", JS)
