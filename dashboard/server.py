@@ -712,6 +712,13 @@ def roles_module():
     return mod
 
 
+def skills_state(relay):
+    """The relay-checked skills a task can name with a 'Skill:' line (see template/relay-skills.py): project files first, then the built-in ones."""
+    spec = importlib.util.spec_from_file_location("relay_skills", appapi.TEMPLATE / "relay-skills.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return {"ok": True, "skills": mod.listing(str(relay) if relay else None), "hasProject": bool(relay)}
+
+
 def roles_state(relay):
     """Every role: the text in force, where it comes from, and the text of each level (project, app) so the page can show a diff before saving."""
     mod = roles_module(); root = str(relay) if relay else None
@@ -1315,6 +1322,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError: since = 0
                 return reply(speech.LIVE.poll(since))
             if p == "/api/roles": return reply(roles_state(self.relay))
+            if p == "/api/skills": return reply(skills_state(self.relay))
             if p.startswith("/api/roles/import/scan"):
                 from urllib.parse import parse_qs, urlsplit
                 return reply(import_agents((parse_qs(urlsplit(p).query).get("folder") or [""])[0]))

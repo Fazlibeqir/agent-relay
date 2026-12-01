@@ -240,11 +240,11 @@ role_text() {  # role_text <role> <built-in text>: the role file's text when the
   else out=$2; fi
   printf '%s' "$out"
 }
-roles_snapshot() { if [ -d .relay/roles ] && [ -f relay-roles.py ]; then python relay-roles.py snapshot 2>/dev/null; fi; return 0; }
-roles_guard() {   # after any AI has run: put back any change it made to the role files (only the app may change them)
-  if [ ! -d .relay/roles.snapshot ] || [ ! -f relay-roles.py ]; then return 0; fi
+roles_snapshot() { if { [ -d .relay/roles ] || [ -d .relay/skills ]; } && [ -f relay-roles.py ]; then python relay-roles.py snapshot 2>/dev/null; fi; return 0; }
+roles_guard() {   # after any AI has run: put back any change it made to the role files and skill files (only the app may change them)
+  if { [ ! -d .relay/roles.snapshot ] && [ ! -d .relay/skills.snapshot ]; } || [ ! -f relay-roles.py ]; then return 0; fi
   local msg rc; msg=$(python relay-roles.py guard 2>&1); rc=$?
-  if [ "$rc" -eq 3 ]; then log "$msg"; relay_runtime event blocked "An AI changed a role file; it was put back. Change role files in the app." >/dev/null 2>&1; fi
+  if [ "$rc" -eq 3 ]; then log "$msg"; relay_runtime event blocked "An AI changed a role or skill file; it was put back. Change them in the app." >/dev/null 2>&1; fi
   return 0
 }
 
