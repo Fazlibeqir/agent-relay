@@ -594,3 +594,135 @@ def save_to_project(relay, rid):
     if dest.exists(): return {"ok": False, "error": "PLAN-REVIEW.md already exists in the project: move or rename it first."}
     dest.write_text(text, encoding="utf-8")
     return {"ok": True, "path": "PLAN-REVIEW.md"}
+
+
+# ---------------------------------------------------------------- talking it through (the owner speaks or types; the primary AI answers)
+TALK_MAX_TURNS = 24             # how much of the conversation the AI sees each time
+TALK_TIMEOUT = 240
+TALK = """You are the primary AI of Agent Relay, talking with the project's owner about what they want built or changed in "{project}".
+The owner may be speaking: the text below is speech turned into words, so expect small mistakes, and they may switch languages. Always answer in the language they used last.
+
+How to answer:
+- Short and plain: at most about 120 words, no headings, no code unless they ask.
+- Say back what you understood in a few words, then ALWAYS ask one to three short questions that would make the plan better: what exactly they want, who it is for, how it should look or feel, what already exists, what must come first, what could go wrong. Number them if there is more than one. Only when they say they are done may you skip the questions: then say what you would put in the plan and suggest making it.
+- Be honest: if something they ask is unclear, risky or already exists in the project, say so.
+- You cannot change files or run anything in this conversation. Never say you did.
+
+Project brief (what is in the project):
+<<<
+{brief}
+>>>
+
+The conversation so far (OWNER is the person, YOU are the AI):
+<<<
+{history}
+>>>
+
+Write only your next reply, between the two marker lines, with nothing after the closing line:
+<<<REPLY
+your reply
+REPLY>>>"""
+
+
+def _talks_root(relay):
+    return _runs_root(relay) / "talks"
+
+
+def _talk_path(relay, tid):
+    if not re.fullmatch(r"t[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", tid or ""): return None
+    return _talks_root(relay) / (tid + ".json")
+
+
+def talk_load(relay, tid):
+    p = _talk_path(relay, tid)
+    if not p: return None
+    try: return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return None
+
+
+def _talk_save(relay, conv):
+    root = _talks_root(relay); root.mkdir(parents=True, exist_ok=True)
+    tmp = root / (conv["id"] + ".tmp")
+    tmp.write_text(json.dumps(conv, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(str(tmp), str(root / (conv["id"] + ".json")))
+
+
+def talk_transcript(conv):
+    """The conversation as Markdown, for the plan's notes and for saving."""
+    lines = ["## Conversation with the owner (spoken or typed; speech is transcribed and may contain mistakes)", ""]
+    for m in conv.get("messages", []):
+        lines.append(("**Owner:** " if m["role"] == "owner" else "**AI:** ") + m["text"].strip().replace("\n", " "))
+        lines.append("")
+    return "\n".join(lines).strip() + "\n"
+
+
+def talk_brief(relay):
+    """A short description of the project for the conversation: its top-level files and the start of its README/AGENTS file."""
+    root = pathlib.Path(str(relay)) if relay else None
+    if not root or not root.is_dir(): return "(no project is open)"
+    names = sorted(p.name + ("/" if p.is_dir() else "") for p in root.iterdir() if not p.name.startswith("."))[:40]
+    out = ["Top level: " + ", ".join(names)]
+    for stem in ("README.md", "AGENTS.md"):
+        text = _read(root / stem)
+        if text.strip(): out.append("--- " + stem + " (start) ---\n" + text[:2500]); break
+    return "\n".join(out)
+
+
+def talk_list(relay):
+    root = _talks_root(relay); out = []
+    if root.is_dir():
+        for p in sorted(root.glob("t*.json"), reverse=True)[:30]:
+            c = talk_load(relay, p.stem)
+            if c: out.append({"id": c["id"], "title": c.get("title", ""), "updated": c.get("updated", 0), "turns": len(c.get("messages", [])), "plans": c.get("plans", [])})
+    return {"ok": True, "talks": out}
+
+
+def talk_get(relay, tid):
+    c = talk_load(relay, tid)
+    return {"ok": True, **c} if c else {"ok": False, "error": "unknown conversation"}
+
+
+def talk_link(relay, tid, rid):
+    """Remember that a plan run was made from this conversation."""
+    c = talk_load(relay, tid)
+    if not c or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", rid or ""): return {"ok": False, "error": "unknown conversation or run"}
+    if rid not in c.setdefault("plans", []): c["plans"].append(rid)
+    _talk_save(relay, c)
+    return {"ok": True}
+
+
+def _extract_reply(out):
+    m = re.search(r"<<<REPLY\s*(.*?)\s*REPLY>>>", out or "", re.S)
+    if m: return m.group(1).strip()
+    text = re.sub(r"\s*REPLY>>>.*$", "", (out or "").replace("<<<REPLY", ""), flags=re.S).strip()
+    return text
+
+
+def talk_send(relay, tid, text, settings=None, ai=""):
+    """Add what the owner said, ask the primary AI (the dispatcher in the settings, else the first AI that works) and keep both turns. Returns the reply."""
+    text = (text or "").strip()[:4000]
+    if not text: return {"ok": False, "error": "Say or type something first."}
+    ais = dict(usable_ais(relay))
+    if not ais: return {"ok": False, "error": "No AI is installed and signed in. Open AIs & settings."}
+    primary = ai if ai in ais else (((settings or {}).get("roles") or {}).get("dispatcher") or {}).get("provider", "claude")
+    if primary not in ais: primary = next(iter(ais))
+    conv = talk_load(relay, tid) if tid else None
+    if tid and not conv: return {"ok": False, "error": "unknown conversation"}
+    now = time.time()
+    if not conv:
+        conv = {"id": "t" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4], "title": text[:80], "started": now, "messages": [], "plans": []}
+    history = conv["messages"][-TALK_MAX_TURNS:] + [{"role": "owner", "text": text}]
+    scratch = _talks_root(relay) / "work"; scratch.mkdir(parents=True, exist_ok=True)
+    model, effort = pick_model(settings, primary)
+    prompt = TALK.format(project=pathlib.Path(str(relay)).name if relay else "the project", brief=talk_brief(relay),
+                         history="\n".join(("OWNER: " if m["role"] == "owner" else "YOU: ") + m["text"].replace("\n", " ") for m in history))
+    code, out = run_ai(primary, ais[primary], model, effort, prompt, scratch, timeout=TALK_TIMEOUT)
+    if code != 0 and limit_hit(out):
+        return {"ok": False, "error": "%s has hit its usage limit. Try again later or pick another AI." % primary, "id": conv["id"]}
+    reply = _extract_reply(out) if code == 0 else ""
+    if not reply:
+        return {"ok": False, "error": ("The AI did not answer: " + out[-300:]) if out else "The AI did not answer.", "id": conv["id"]}
+    conv["messages"] += [{"role": "owner", "text": text, "at": now}, {"role": "ai", "text": reply[:3000], "at": time.time(), "ai": primary}]
+    conv["updated"] = time.time()
+    _talk_save(relay, conv)
+    return {"ok": True, "id": conv["id"], "reply": reply[:3000], "ai": primary, "turns": len(conv["messages"])}

@@ -9,17 +9,18 @@ async function drawPlanTab(){
   if(!f.drafter||!o.ais.some(a=>a.id===f.drafter))f.drafter=o.ais.some(a=>a.id===o.dispatcher)?o.dispatcher:(o.ais[0]||{}).id||"";
   if(!f.reviewers)f.reviewers=o.ais.map(a=>a.id).filter(x=>x!==f.drafter);
   f.reviewers=f.reviewers.filter(x=>x!==f.drafter&&o.ais.some(a=>a.id===x));
-  const ux=PL.kind==="ux",noAI=o.ais.length<2;
+  const ux=PL.kind==="ux",talk=PL.kind==="talk",noAI=o.ais.length<2;
   const aiName=id=>({claude:"Claude",codex:"Codex",copilot:"GitHub Copilot",opencode:"OpenCode"}[id]||id);
   const calls=planCalls(f.reviewers.length,f.rounds);
   box.innerHTML=`
   <p class="mute" style="margin:0 0 12px">One AI writes the plan, the others read it and say what is missing, what could be better and what cannot be done yet. It repeats until they agree or the round limit is reached. <b>${ux?"Nothing in your project is changed.":"Nothing in your project is changed until you press Save."}</b></p>
   <div class="card">
     <div role="group" aria-label="What to do" class="row2" style="margin-bottom:10px">
-      <button class="${ux?"":"pri"}" data-pk="plan" aria-pressed="${!ux}">Plan a project</button>
+      <button class="${ux||talk?"":"pri"}" data-pk="plan" aria-pressed="${!ux&&!talk}">Plan a project</button>
+      <button class="${talk?"pri":""}" data-pk="talk" aria-pressed="${talk}">Talk it through</button>
       <button class="${ux?"pri":""}" data-pk="ux" aria-pressed="${ux}">Review this app's design</button>
     </div>
-    ${ux?`<label class="l" for="pl-goal" style="margin-top:0">What should they look for?</label>
+    ${talk?`<div id="pl-talk"></div>`:ux?`<label class="l" for="pl-goal" style="margin-top:0">What should they look for?</label>
       <textarea id="pl-goal" rows="3">${esc(f.uxGoal)}</textarea>
       <p class="mute small" style="margin:6px 0 0">The page measures itself first (the text and controls of each tab, small buttons, low contrast, overflow at phone width) and gives the AIs those facts and its source files. They cannot see the screen, so they will say where a finding needs your eyes.</p>`
     :`<fieldset style="border:0;padding:0;margin:0"><legend class="l" style="padding:0;margin-top:0">Where are the plans?</legend>
@@ -41,7 +42,7 @@ async function drawPlanTab(){
       ${o.ais.filter(a=>a.id!==f.drafter).map(a=>`<label class="opt"><input type="checkbox" data-rv="${esc(a.id)}" ${f.reviewers.includes(a.id)?"checked":""}> <span>${esc(aiName(a.id))} <span class="mute small">${esc(a.model)}</span></span></label>`).join("")||'<p class="mute small">No other AI is installed and signed in.</p>'}
     </fieldset></div>
     <p class="mute small" role="note" style="margin:10px 0 0">About ${calls[0]===calls[1]?calls[0]:calls[0]+" to "+calls[1]} AI calls, a few minutes each. They count against each AI's usage limit, Claude's included.</p>
-    <div class="row2" style="margin-top:10px"><button class="go" id="pl-start" ${noAI||!f.reviewers.length||PL.busy?"disabled":""}>${ux?"Start the design review":"Start planning"}</button><span id="pl-msg" class="small" role="status"></span></div>
+    <div class="row2" style="margin-top:10px"><button class="go" id="pl-start" ${noAI||!f.reviewers.length||PL.busy||(talk&&!TK.msgs.some(m=>m.role==="ai"))?"disabled":""}>${ux?"Start the design review":talk?"Make a plan from this conversation":"Start planning"}</button><span id="pl-msg" class="small" role="status"></span></div>
   </div>
   <div id="pl-run"></div><div id="pl-history"></div><div id="pl-past"></div>`;
   box.querySelectorAll("[data-pk]").forEach(b=>b.onclick=()=>{readPlanForm();PL.kind=b.dataset.pk;drawPlanTab()});
@@ -49,17 +50,21 @@ async function drawPlanTab(){
   box.querySelectorAll("[data-rv]").forEach(c=>c.onchange=()=>{readPlanForm();drawPlanTab()});
   const dr=$("#pl-drafter"),rd=$("#pl-rounds");dr.onchange=()=>{readPlanForm();f.reviewers=null;drawPlanTab()};rd.onchange=()=>{readPlanForm();drawPlanTab()};
   $("#pl-start").onclick=startPlan;
+  if(talk)drawTalk();
   drawRun();loadHistory().then(drawHistory);loadPast();
 }
 function whenText(ts){const d=new Date(ts*1000),n=new Date(),hm=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===n.toDateString()?"Today "+hm:d.toLocaleDateString([],{day:"numeric",month:"short"})+" "+hm}
 function planCalls(n,r){return[1+n,1+r*n+(r-1)]}
 function readPlanForm(){
-  const f=PL.form;if(!$("#pl-goal"))return;
+  const f=PL.form;
+  if(PL.kind==="talk"){if($("#pl-drafter")){f.drafter=$("#pl-drafter").value;f.rounds=+$("#pl-rounds").value||2;const cs=[...document.querySelectorAll("[data-rv]")];if(cs.length)f.reviewers=cs.filter(c=>c.checked).map(c=>c.dataset.rv)}return}
+  if(!$("#pl-goal"))return;
   if(PL.kind==="ux")f.uxGoal=$("#pl-goal").value;else{f.goal=$("#pl-goal").value;const s=document.querySelector("[name=pl-src]:checked");if(s)f.source=s.value;if($("#pl-remote"))f.remote=$("#pl-remote").value;if($("#pl-notes"))f.notes=$("#pl-notes").value}
   f.drafter=$("#pl-drafter").value;f.rounds=+$("#pl-rounds").value||2;
   const cs=[...document.querySelectorAll("[data-rv]")];if(cs.length)f.reviewers=cs.filter(c=>c.checked).map(c=>c.dataset.rv);
 }
 async function startPlan(){
+  if(PL.kind==="talk")return startTalkPlan();
   readPlanForm();const f=PL.form,ux=PL.kind==="ux",msg=$("#pl-msg");
   if(!ux&&f.source==="remote"&&!f.remote.trim()){msg.className="small bad";msg.textContent="Type the repository first.";$("#pl-remote").focus();return}
   if(!ux&&f.source==="notes"&&!f.notes.trim()){msg.className="small bad";msg.textContent="Paste your notes first.";return}
@@ -253,4 +258,95 @@ async function collectUiSnapshot(){
   showTab(keep);
   out.push(...await responsiveChecks());
   return out.join("\n").slice(0,190000);
+}
+
+
+/* ------------------------------------------------------------ talk it through: speak or type, the primary AI answers (and asks questions back), and the conversation becomes a plan */
+const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[]};
+const TK_LANGS=[["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
+function tkStore(k,v){try{if(v===undefined)return localStorage.getItem("relay.talk."+k);localStorage.setItem("relay.talk."+k,v)}catch(e){return null}}
+function tkSupported(){return !!(window.SpeechRecognition||window.webkitSpeechRecognition)}
+function tkSay(text,cls){const n=$("#tk-status");if(n){n.className="small "+(cls||"mute");n.textContent=text}}
+function tkMic(){const b=$("#tk-mic");if(!b)return;b.setAttribute("aria-pressed",String(TK.listening));b.classList.toggle("listening",TK.listening);b.querySelector("span").textContent=TK.listening?"Listening… tap to stop":"Talk"}
+function tkLog(){
+  const box=$("#tk-log");if(!box)return;
+  box.innerHTML=TK.msgs.length?TK.msgs.map(m=>`<div class="tkmsg ${m.role==="owner"?"me":"ai"}"><div class="tkwho">${m.role==="owner"?"You":esc(m.ai||"AI")}</div>${esc(m.text)}</div>`).join("")+(TK.busy?'<div class="tkmsg ai"><div class="tkwho">AI</div><span class="spin" aria-hidden="true"></span> thinking…</div>':""):
+    '<p class="mute" style="margin:0">Press <b>Talk</b> and say what you want, or type it. The AI answers and asks you questions, and when you are done you can turn the conversation into a plan.</p>';
+  box.scrollTop=box.scrollHeight;
+  const go=$("#pl-start");if(go&&PL.kind==="talk")go.disabled=!TK.msgs.some(m=>m.role==="ai")||PL.busy||TK.busy;
+}
+function drawTalk(){
+  const box=$("#pl-talk");if(!box)return;
+  if(!TK.lang)TK.lang=tkStore("lang")||((navigator.language||"en-US").startsWith("sq")?"sq-AL":(navigator.language||"").startsWith("mk")?"mk-MK":"en-US");
+  TK.speak=tkStore("speak")==="1";TK.hands=tkStore("hands")==="1";
+  box.innerHTML=`<div id="tk-log" class="tklog" role="log" aria-live="polite" aria-label="Conversation"></div>
+    <div class="row2" style="margin-top:10px;flex-wrap:nowrap">
+      <button id="tk-mic" class="pri micbtn" type="button" aria-pressed="false" ${tkSupported()?"":'title="Voice input is not available in this window"'}><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg> <span>Talk</span></button>
+      <input id="tk-text" type="text" style="flex:1;min-width:0" placeholder="Speak, or type here and press Enter" aria-label="What you want to say" autocomplete="off">
+      <button id="tk-send" type="button">Send</button></div>
+    <div class="row2 small" style="margin-top:8px">
+      <label>Language <select id="tk-lang" aria-label="Speaking language">${TK_LANGS.map(([c,n])=>`<option value="${c}" ${c===TK.lang?"selected":""}>${esc(n)}</option>`).join("")}</select></label>
+      <label><input type="checkbox" id="tk-speak" ${TK.speak?"checked":""}> Read the replies aloud</label>
+      <label><input type="checkbox" id="tk-hands" ${TK.hands?"checked":""}> Keep listening after each reply</label>
+      <button id="tk-new" type="button">New conversation</button></div>
+    <p id="tk-status" class="small mute" role="status" style="margin:8px 0 0"></p>
+    <p class="mute small" style="margin:4px 0 0">Your words go to the AI you choose below, the same as anything else you ask it. ${tkSupported()?"Speech is turned into text by this window's speech service, which may need an internet connection.":"Voice input is not available in this window: type, or press Windows+H to dictate into the box."}</p>
+    <div id="tk-past"></div>`;
+  tkLog();tkPast();
+  $("#tk-mic").onclick=tkListen;$("#tk-send").onclick=()=>tkSend();
+  $("#tk-text").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();tkSend()}};
+  $("#tk-lang").onchange=e=>{TK.lang=e.target.value;tkStore("lang",TK.lang)};
+  $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
+  $("#tk-hands").onchange=e=>{TK.hands=e.target.checked;tkStore("hands",TK.hands?"1":"0")};
+  $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
+}
+function tkStop(){TK.loop=false;if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
+function tkListen(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(TK.listening){tkStop();tkSay("");return}
+  if(!SR){tkSay("Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");$("#tk-text").focus();return}
+  if(window.speechSynthesis)speechSynthesis.cancel();                // so it does not hear its own voice
+  TK.loop=TK.hands;
+  const r=new SR();r.lang=TK.lang;r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
+  let heard="";
+  r.onstart=()=>{TK.listening=true;tkMic();tkSay("Listening… speak now.","mute")};
+  r.onresult=e=>{let interim="";for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)heard+=t;else interim+=t}
+    const n=$("#tk-text");if(n)n.value=(heard+interim).trim()};
+  r.onerror=e=>{TK.loop=false;
+    const m={"not-allowed":"The microphone is blocked. Allow it for this window, or type instead.","service-not-allowed":"This window may not use speech recognition. Type instead, or press Windows+H to dictate.","audio-capture":"No microphone was found.","network":"Speech recognition needs an internet connection here. Type instead, or press Windows+H to dictate.","no-speech":"I did not hear anything. Tap Talk and try again.","aborted":""};
+    tkSay(m[e.error]!==undefined?m[e.error]:"Voice input stopped: "+e.error,e.error==="aborted"?"mute":"bad")};
+  r.onend=()=>{TK.listening=false;TK.rec=null;tkMic();const n=$("#tk-text"),t=n?n.value.trim():"";if(t)tkSend()};
+  TK.rec=r;try{r.start()}catch(e){tkSay("Could not start the microphone: "+e.message,"bad")}
+}
+function tkSpeak(text,done){
+  if(!TK.speak||!window.speechSynthesis){done&&done();return}
+  const u=new SpeechSynthesisUtterance(String(text).replace(/[*_`#>]/g,""));u.lang=TK.lang;u.onend=u.onerror=()=>done&&done();speechSynthesis.speak(u)}
+async function tkSend(){
+  const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
+  n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
+  let r;try{r=await post("/api/council/talk",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){r={ok:false,error:e.message}}
+  TK.busy=false;
+  if(!r.ok){tkLog();tkSay(r.error||"The AI did not answer.","bad");TK.loop=false;if(r.id)TK.id=r.id;return}
+  TK.id=r.id;TK.msgs.push({role:"ai",text:r.reply,ai:r.ai});tkLog();tkPast();
+  const again=()=>{if(TK.loop&&TK.hands&&PL.kind==="talk"&&TAB==="plan")tkListen()};
+  if(TK.speak&&window.speechSynthesis)tkSpeak(r.reply,again);else again();
+}
+function tkTranscript(){return "## Conversation with the owner (spoken or typed; speech is transcribed and may contain mistakes)\n\n"+TK.msgs.map(m=>(m.role==="owner"?"**Owner:** ":"**AI:** ")+m.text.replace(/\s*\n\s*/g," ")).join("\n\n")+"\n"}
+async function startTalkPlan(){
+  readPlanForm();const f=PL.form,msg=$("#pl-msg");
+  if(!TK.msgs.some(m=>m.role==="ai")){msg.className="small bad";msg.textContent="Talk to the AI first.";return}
+  PL.busy=true;$("#pl-start").disabled=true;msg.className="small mute";msg.textContent="Preparing the plan…";
+  const goal="Make a plan from the conversation with the owner (in the notes). Keep what they asked for, in their words. Say what is unclear, what the project already has, and what to build first.";
+  try{
+    const r=await post("/api/council/start",{kind:"plan",source:"project",goal,notes:tkTranscript(),drafter:f.drafter,reviewers:f.reviewers,rounds:f.rounds});
+    if(!r.ok){msg.className="small bad";msg.textContent=r.error||"Could not start.";PL.busy=false;$("#pl-start").disabled=false;return}
+    if(TK.id)await post("/api/council/talk/link",{id:TK.id,run:r.run}).catch(()=>{});
+    PL.run=null;PL.doc=null;PL.docText="";msg.textContent="";PL.busy=false;PL.runId=r.run;await refreshRun();pollRun();tkPast();
+  }catch(e){msg.className="small bad";msg.textContent="Could not start: "+e.message;PL.busy=false;$("#pl-start").disabled=false}
+}
+async function tkPast(){
+  const box=$("#tk-past");if(!box)return;let r;try{r=await get("/api/council/talks")}catch(e){return}
+  if(!r.ok||!r.talks.length){box.innerHTML="";return}
+  box.innerHTML=`<details style="margin-top:10px"><summary>Earlier conversations (${r.talks.length})</summary><ul style="margin:6px 0 0;padding-left:18px">${r.talks.map(t=>`<li><button type="button" data-talk="${esc(t.id)}" style="border:0;padding:2px 0;text-align:left;background:none;text-decoration:underline;cursor:pointer;color:inherit">${esc(t.title||"Conversation")}</button> <span class="mute small">${whenText(t.updated)}, ${t.turns} lines${t.plans&&t.plans.length?", plan made":""}</span></li>`).join("")}</ul></details>`;
+  box.querySelectorAll("[data-talk]").forEach(b=>b.onclick=async()=>{const c=await get("/api/council/talk?id="+encodeURIComponent(b.dataset.talk));if(!c.ok)return;tkStop();TK.id=c.id;TK.msgs=c.messages||[];tkLog();tkSay("Continuing "+(c.title||"this conversation")+".","mute")});
 }
