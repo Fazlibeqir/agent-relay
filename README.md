@@ -8,6 +8,12 @@ Open **Review work** to see what to try, watch any attached clips, and approve t
 
 When the app includes newer Relay scripts, an existing standard project's dashboard shows **Update Relay**. Stop Relay for that project, then click the button. The app checks which scripts it originally installed and saves the update as a local commit. Customized scripts and tasks stay in place. Projects with a custom runner, such as the Project X Notion integration, are updated from their own project.
 
+### Compare a saved task handoff
+
+Open **Overview → Technical details → Harness experiments** and choose **Compare task readers**. The experiment runs two readers over the same `CURRENT_TASK.md`. One accepts a leading UTF-8 byte-order mark, a marker some Windows tools add before a local task path or Notion URL. If only that reader passes, **Repair saved task** removes those three bytes after Relay stops. A changed snapshot needs a fresh comparison, and an active checkpoint must be resolved before the app can edit the snapshot. Once the repair succeeds, the app keeps the task ID, before and after checksums, and lesson in this project's local app data.
+
+This first experiment uses fixed rules and runs locally with no model calls. It checks the saved handoff format. Runtime work and any reviewer gates still go through the project's usual runner. The compare-and-record approach is inspired by [Google Research Harness²](https://github.com/google-research/harness2).
+
 A desktop app that turns an idea into a working project by letting several AI tools share the job, one task at a time, while you watch.
 It walks you through five steps, and then runs by itself:
 

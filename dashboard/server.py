@@ -2,7 +2,7 @@
 
   python server.py --relay <relay-repo-dir> [--port 8765] [--host 127.0.0.1] [--providers providers.json]
 
-Standard library only. It never calls an AI; the only file it writes is relay.settings.json (POST /api/settings, localhost only).
+Project changes go through local POST actions.
 It reads relay.log (phase, task, rounds, limits), relay-live-<label>.log/.start (what each agent is doing right now),
 relay-fallback-<tool>.count (fallback builds today), PLAYTEST_QUEUE.md (what waits for the owner), and each provider's own
 usage source when it has one (Codex writes its rate limits into its session logs).
@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0, str(HERE))
 import about
 import appapi
+import harness
 import phases
 import copilot_usage as copilot_quota
 import phone
@@ -1022,6 +1023,13 @@ class Handler(BaseHTTPRequestHandler):
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
+            if path in ("/api/harness/compare", "/api/harness/repair"):
+                project = Handler.relay
+                if body.get("project") != str(project):
+                    return reply({"ok": False, "error": "The active project changed. Open the experiment again."}, 409)
+                if path == "/api/harness/compare":
+                    return reply({"ok": True, **harness.compare(project)})
+                return reply(harness.repair(project, body.get("beforeSha256")))
             if path == "/api/relay/skip-baseline":
                 phase = (build_state(Handler.relay, self.providers + custom_cards(Handler.relay)).get("phase") or {}).get("kind")
                 if phase != "BASELINE": return reply({"ok": False, "error": "The baseline is not running right now."})      # builders run under `timeout` too

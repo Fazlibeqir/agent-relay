@@ -133,6 +133,16 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
         <div id="runtime-state" class="mute small"></div><div id="runtime-events"></div>
         <details style="margin-top:10px"><summary>Provider calls</summary><div style="overflow-x:auto"><table class="tt" id="runtime-calls"></table></div></details>
       </div>
+      <details id="harness" class="card" style="margin-top:10px" hidden>
+        <summary>Harness experiments</summary>
+        <p class="small">Compare how a strict task reader and a UTF-8-tolerant reader handle this project's saved task.</p>
+        <div class="row2">
+          <button id="harness-compare">Compare task readers</button>
+          <button id="harness-repair" hidden>Repair saved task</button>
+        </div>
+        <p id="harness-result" class="small" role="status"></p>
+        <p id="harness-lesson" class="small mute" hidden></p>
+      </details>
     </details>
     <div class="cols">
       <div class="card"><h2>Next in line</h2><div id="nexttasks" class="mute">loading…</div></div>
@@ -985,6 +995,7 @@ async function setMode(mode){
   RelayDialog.show(mode==="parallel"?"Parallel mode is on. It starts with the next round; a task already in progress finishes first.":"One task at a time. It applies from the next round.",false)}
 document.addEventListener("click",e=>{const b=e.target.closest&&e.target.closest("#modebox .chip");if(b&&!b.disabled)setMode(b.dataset.mode)});
 function renderRuntime(runtime,project){
+  showHarness(project);
   if(runtime.error){$("#runtime-state").textContent=runtime.error;return}
   const calls=runtime.calls||[],events=runtime.events||[],last=events.slice(-6).reverse();
   WORK={};calls.forEach(c=>{const id=((c.task||"").match(/^T\d+[a-z]?/)||[])[0];if(id&&c.outcome==="success"&&(c.role==="builder"||c.role==="reviewer"))(WORK[id]=WORK[id]||{})[c.role]=c});
@@ -1007,6 +1018,55 @@ function renderRuntime(runtime,project){
     }
   }
 }
+
+let harnessProject="",harnessReport=null,harnessBusy=false;
+function showHarness(project){
+  if(project!==harnessProject){
+    harnessProject=project;harnessReport=null;harnessBusy=false;
+    $("#harness").open=false;
+    $("#harness-result").textContent="";
+    $("#harness-lesson").hidden=true;
+    $("#harness-compare").disabled=false;
+    $("#harness-repair").hidden=true;
+  }
+  $("#harness").hidden=!project||!WZ?.project?.script;
+}
+async function runHarness(repair){
+  if(harnessBusy||!harnessProject||repair&&!harnessReport)return;
+  const project=harnessProject,compare=$("#harness-compare"),fix=$("#harness-repair"),result=$("#harness-result");
+  harnessBusy=true;compare.disabled=true;fix.disabled=true;
+  result.textContent=repair?"Repairing saved task…":"Comparing task readers…";
+  try{
+    const path=repair?"/api/harness/repair":"/api/harness/compare";
+    const reply=await post(path,{project,beforeSha256:harnessReport?.beforeSha256});
+    if(project!==harnessProject)return;
+    if(!reply.ok){result.textContent=reply.error||"Relay could not finish the experiment.";return}
+    if(repair){
+      harnessReport=null;
+      result.textContent=reply.message;
+      return;
+    }
+    harnessReport=reply.status==="repair-available"?reply:null;
+    const labels={"no-task":"There is no saved task to compare.","unsupported":"Set up this project's Relay runner first."};
+    result.textContent=labels[reply.status]||[
+      reply.task, "Strict reader "+(reply.baselinePassed?"passed":"failed"),
+      "UTF-8-tolerant reader "+(reply.candidatePassed?"passed":"failed"),
+      harnessReport?"A hidden UTF-8 marker prevents strict readers from accepting this task. Repair removes the marker and preserves the task.":""
+    ].filter(Boolean).join(" · ");
+    const lesson=$("#harness-lesson");
+    lesson.hidden=!reply.lesson;
+    if(reply.lesson)lesson.textContent="Saved lesson from "+reply.lesson.task+" on "+
+      new Date(reply.lesson.at*1000).toLocaleString()+". "+reply.lesson.lesson;
+  }catch{
+    if(project===harnessProject)result.textContent="Relay could not finish the experiment. Try again.";
+  }finally{
+    if(project===harnessProject){
+      harnessBusy=false;compare.disabled=false;fix.disabled=false;fix.hidden=!harnessReport;
+    }
+  }
+}
+$("#harness-compare").onclick=()=>runHarness(false);
+$("#harness-repair").onclick=()=>runHarness(true);
 notificationButton.onclick=async()=>{
   let enabled=false;
   if(localStorage.getItem("relay-notifications")!=="on"){
