@@ -24,6 +24,8 @@ DEFAULTS = {
     },
     # solo = one AI plays every role, so the same model may review what it built. Off by default: a second AI catches what the first misses.
     "solo": False,
+    # providerLimits: {"<ai>": {"allowedRoles": ["reviewer"]}}: the roles an AI may take. It is what the owner decided, not something the relay measured.
+    "providerLimits": {},
     "fallbackBuilders": ["copilot", "opencode"],
     "fallbackRoles": {"dispatcher": ["codex", "copilot", "opencode"], "reviewer": ["copilot", "opencode", "codex"]},
     # serial = one task at a time. parallel = the dispatcher hands different tasks to different builders at the same time, each in its own worktree;
@@ -90,6 +92,9 @@ def load(path):
         cfg["fallbackRoles"].update(fallback_roles)
     elif fallback_roles is not None:
         problems["errors"].append("fallbackRoles must be an object")
+    if "providerLimits" in raw:
+        if isinstance(raw["providerLimits"], dict): cfg["providerLimits"] = raw["providerLimits"]
+        else: problems["errors"].append("providerLimits must be an object")
     if "solo" in raw:
         if isinstance(raw["solo"], bool): cfg["solo"] = raw["solo"]
         else: problems["errors"].append("solo must be true or false")
@@ -143,6 +148,17 @@ def validate(cfg, problems):
             errs.append(f"fallbackRoles.{role} must list built-in providers")
         elif len(backups) != len(set(backups)):
             errs.append(f"fallbackRoles.{role} contains duplicate providers")
+    limits = cfg.get("providerLimits") or {}
+    for prov, lim in (limits.items() if isinstance(limits, dict) else []):
+        if prov not in list(PROVIDERS) + cfg.get("_custom", []): errs.append("providerLimits: unknown AI '%s'" % prov); continue
+        allowed = lim.get("allowedRoles") if isinstance(lim, dict) else None
+        if allowed is None: continue
+        if not isinstance(allowed, list) or any(a not in ("dispatcher", "builder", "reviewer", "cleaner") for a in allowed):
+            errs.append("providerLimits.%s.allowedRoles must list dispatcher, builder, reviewer and/or cleaner" % prov)
+        elif allowed:
+            for role in ("dispatcher", "builder", "reviewer"):
+                if roles[role].get("provider") == prov and role not in allowed:
+                    errs.append("%s is limited to %s, so it cannot be the %s. Change the limit or pick another AI for this role." % (prov, ", ".join(allowed), role))
     if cfg["mode"] not in ("serial", "parallel"): errs.append("mode must be serial or parallel")
     elif cfg.get("solo") is True and cfg["mode"] == "parallel": errs.append("solo mode runs one task at a time: set the mode to serial (parallel needs two or more AIs)")
     workers = cfg["parallel"].get("workers")

@@ -169,7 +169,10 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
     </section>
     <div class="card"><h2>Settings: who does what (applies from the next agent call, no restart)</h2>
       <div id="setmsg"></div><div id="setform" class="mute">loading…</div>
-      <details id="rolebox" class="card" style="margin-top:14px"><summary><b>Roles</b> <span class="mute small">what each AI role is told. You can read and change it here.</span></summary><div id="roleform" class="mute">loading…</div></details>
+      <details id="rolebox" class="card" style="margin-top:14px"><summary><b>Roles</b> <span class="mute small">what each AI role is told. You can read and change it here.</span></summary><div id="roleform" class="mute">loading…</div>
+        <div id="roleimport" class="card" style="margin:8px 0;padding:10px 12px"><b>Import a role from another project</b> <span class="mute small">a folder with Claude-style agents (.claude/agents). Read only: it fills a role box above, and you still review and save it.</span>
+          <div class="row2" style="margin-top:6px"><input id="imp-folder" type="text" placeholder="C:\path\to\project" style="flex:1;min-width:200px" aria-label="Folder to import from"><button id="imp-scan" type="button">Look</button></div>
+          <div id="imp-list" class="small" style="margin-top:6px"></div></div></details>
       <div style="margin-top:10px"><button id="setsave">Save</button> <button id="setreload">Reload</button> <span class="mute small" id="setnote"></span> <span class="warnc small" id="setdirty" role="status"></span></div></div>
     <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div></div>
     <div class="card" id="phonecard"><h2>Phones</h2><div id="phonebox" class="mute">loading…</div></div>
@@ -1116,6 +1119,16 @@ async function loadRoles(){
       <button data-role-save="${esc(r.role)}" ${s.running?"disabled":""}>Save…</button>
       <button data-role-reset="${esc(r.role)}" ${s.running||r.source==="built-in"?"disabled":""}>Reset to ${r.levels.app.text!==null&&r.source==="project"?"the app-wide text":"built in"}</button>
       <span class="small" data-role-msg="${esc(r.role)}" role="status"></span></div></div>`).join("");
+  const imp=$("#imp-list");
+  $("#imp-scan").onclick=async()=>{const f=$("#imp-folder").value.trim();if(!f){imp.textContent="Type the folder first.";return}
+    let r;try{r=await get("/api/roles/import/scan?folder="+encodeURIComponent(f))}catch(e){r={ok:false,error:e.message}}
+    if(!r.ok){imp.innerHTML='<span class="bad">'+esc(r.error||"Could not read that folder.")+"</span>";return}
+    imp.innerHTML=`<div class="mute">${r.agents.length} found. Pick one and the role it should become:</div><div class="row2" style="margin-top:4px"><select id="imp-pick" aria-label="Imported role">${r.agents.map(a=>`<option value="${esc(a.file)}">${esc(a.name)} (${Math.ceil(a.bytes/1024)} KB)${a.description?" - "+esc(a.description.slice(0,70)):""}</option>`).join("")}</select>
+      <select id="imp-role" aria-label="Becomes the role">${["builder","reviewer","dispatcher","cleaner"].map(x=>`<option>${x}</option>`).join("")}</select><button id="imp-load" type="button">Load into the box</button></div><div id="imp-msg" class="small" style="margin-top:4px" role="status"></div>`;
+    $("#imp-load").onclick=async()=>{const p=await post("/api/roles/import/preview",{folder:f,file:$("#imp-pick").value}),m=$("#imp-msg");
+      if(!p.ok){m.className="small bad";m.textContent=p.error||"Could not import.";return}
+      const ta=box.querySelector('[data-role="'+$("#imp-role").value+'"]');ta.value=p.text;ta.scrollIntoView({block:"center"});
+      m.className="small "+(p.warnings.length?"warnc":"ok");m.textContent="Loaded into the "+$("#imp-role").value+" box, not saved. "+p.warnings.join(" ")+" Press Save… on that role to review the change."}};
   const scopeOf=role=>box.querySelector('[data-role-scope="'+role+'"]').value,msg=(role,t,c)=>{const n=box.querySelector('[data-role-msg="'+role+'"]');n.className="small "+(c||"mute");n.textContent=t};
   box.querySelectorAll("[data-role-save]").forEach(b=>b.onclick=async()=>{
     const role=b.dataset.roleSave,r=s.roles.find(x=>x.role===role),text=box.querySelector('[data-role="'+role+'"]').value,scope=scopeOf(role);
@@ -1152,6 +1165,7 @@ async function loadSettings(){
    ${["dispatcher","reviewer"].map(role=>{const selected=(e.fallbackRoles||{})[role]||[];
      const order=[...new Set([...selected,"codex","copilot","opencode","claude"])];
      return `<div class="srow"><b>${role==="dispatcher"?"Dispatcher backups":"Reviewer backups"}</b><span style="grid-column:2/-1">${order.map(p=>`<label style="margin-right:12px"><input type="checkbox" data-role-backup="${role}" value="${p}" ${selected.includes(p)?"checked":""}> ${p}</label>`).join("")}</span></div>`}).join("")}
+   <div class="srow"><b>Only these roles</b><span style="grid-column:2/-1" class="small">Optional, per AI: the roles it may take (dispatcher, builder, reviewer, cleaner), separated by spaces. Empty means any. It is your decision, not something the relay measured. ${s.providers.map(p=>`<label style="margin-right:12px">${esc(p)} <input data-limit-roles="${esc(p)}" value="${esc((((e.providerLimits||{})[p]||{}).allowedRoles||[]).join(" "))}" placeholder="any" style="width:150px"></label>`).join("")}</span></div>
    <div class="srow"><b>Backup models</b><span style="grid-column:2/-1">Copilot <select id="fm_copilot" aria-label="Copilot backup model">${selOpts(CAT.copilot.models,fm.copilot)}</select> · OpenCode <select id="fm_opencode" aria-label="OpenCode backup model">${selOpts(CAT.opencode.models,fm.opencode)}</select></span></div>
    <div class="srow"><b>AI asks for permission</b><span style="grid-column:2/-1"><label style="margin-right:14px"><input type="radio" name="apmode" value="ask" ${(e.approvals||{}).mode!=="auto"?"checked":""}> I decide (Accept / Deny buttons)</label><label><input type="radio" name="apmode" value="auto" ${(e.approvals||{}).mode==="auto"?"checked":""}> An AI judge decides</label></span></div>
    <div class="srow" id="judgerow"><b>The judge</b><select id="p_judge" aria-label="Judge AI">${optList(["reviewer",...s.providers],((e.approvals||{}).judge||{}).provider||"reviewer")}</select><select id="m_judge" aria-label="Judge model"></select><select id="e_judge" aria-label="Judge reasoning"></select></div>
@@ -1176,7 +1190,8 @@ async function saveSettings(){
   for(const [r] of ROLES){const prov=$("#p_"+r).value;const o={provider:prov};if(prov!=="none"){const m=$("#m_"+r).value.trim(),ef=$("#e_"+r).disabled?"":$("#e_"+r).value.trim();if(m)o.model=m;if(ef)o.effort=ef;
     const old=((SET.file||{}).roles||{})[r]||{};if(old.experimental||!(SET.builtin||[]).includes(prov))o.experimental=true}roles[r]=o}
   const fallbackRoles=Object.fromEntries(["dispatcher","reviewer"].map(role=>[role,Array.from(document.querySelectorAll('[data-role-backup="'+role+'"]:checked')).map(x=>x.value)]));
-  const body={roles,fallbackBuilders:["copilot","opencode","codex"].filter(f=>$("#fb_"+f).checked),fallbackRoles,fallbackMaxPerDay:parseInt($("#fbmax").value||"10",10),idleChores:["backend","digest"].filter(k=>$("#ic_"+k).checked)};
+  const providerLimits={};for(const p of (SET.providers||[])){const el=document.querySelector('[data-limit-roles="'+p+'"]');if(!el)continue;const list=el.value.split(/[\s,]+/).filter(Boolean);if(list.length)providerLimits[p]={allowedRoles:list}}
+  const body={providerLimits,roles,fallbackBuilders:["copilot","opencode","codex"].filter(f=>$("#fb_"+f).checked),fallbackRoles,fallbackMaxPerDay:parseInt($("#fbmax").value||"10",10),idleChores:["backend","digest"].filter(k=>$("#ic_"+k).checked)};
   body.capabilities=Object.fromEntries(Array.from(document.querySelectorAll("[data-capabilities]")).map(input=>[input.dataset.capabilities,input.value.split(/[\s,]+/).filter(Boolean)]));
   body.limits=Object.fromEntries(Array.from(document.querySelectorAll("[data-limit]")).map(input=>[input.dataset.limit,Number(input.value)]));
   body.models=Object.assign({},(SET.file&&SET.file.models)||{},{copilot:$("#fm_copilot").value,opencode:$("#fm_opencode").value});
