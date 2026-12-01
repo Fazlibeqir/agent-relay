@@ -49,7 +49,8 @@ cfg_load() {
   if [ -s "$msgs" ] && [ "$(cat "$msgs")" != "$LAST_CFG_MSG" ]; then LAST_CFG_MSG=$(cat "$msgs"); while IFS= read -r l; do log "$l"; done < "$msgs"; fi
   [ "$msgs" = ".relay-settings.err" ] || : > "$msgs"
   # the task's own recommendation (relay-files.sh sets TASK_BUILDER_*) applies while the builder model in the settings is 'auto'
-  if [ -n "${TASK_BUILDER_PROVIDER:-}" ] && [ "$S_BUILDER_MODEL" = auto ]; then
+  # (not in solo mode: the one AI the person has does the building, whatever a task recommends)
+  if [ -n "${TASK_BUILDER_PROVIDER:-}" ] && [ "$S_BUILDER_MODEL" = auto ] && [ "${S_SOLO:-0}" != 1 ]; then
     S_BUILDER_PROVIDER=$TASK_BUILDER_PROVIDER; S_BUILDER_MODEL=${TASK_BUILDER_MODEL:-auto}; S_BUILDER_EFFORT=${TASK_BUILDER_EFFORT:-auto}
   fi
 }

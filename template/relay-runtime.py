@@ -4,6 +4,7 @@ import contextlib
 from collections import Counter
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -240,8 +241,13 @@ class Runtime:
 
     def solo(self):
         """Solo mode (relay.settings.json \"solo\": true): one AI plays every role, so it may review what it built."""
-        try: return self.config().get("solo") is True
-        except ValueError: return False
+        """The flag as the shell sees it: read through relay-settings.py, so a settings file that fails validation (and falls back to the defaults there) is not solo here either."""
+        try:
+            spec = importlib.util.spec_from_file_location("relay_settings_solo", Path(__file__).with_name("relay-settings.py"))
+            mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+            cfg, _problems, ok = mod.effective(str(self.root / "relay.settings.json"))
+            return bool(ok and cfg.get("solo") is True)
+        except Exception: return False
 
     def project_access(self):
         if (self.root / "relay.sh").exists():
@@ -617,6 +623,7 @@ class Runtime:
                 and state["evidence"]["codeHash"] == hashlib.sha256(b"\n").hexdigest()):
             note = self.review_queue_note(task, state.get("boardQueueBefore", []))
             if note and "NEEDS OWNER" not in note:
+                if self.solo(): state["soloReview"] = call["id"]
                 self.publish_review(state, path, note, call["id"])
                 self.save(state)
 

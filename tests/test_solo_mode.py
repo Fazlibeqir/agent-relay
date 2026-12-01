@@ -50,6 +50,10 @@ class SettingsRules(unittest.TestCase):
         _, problems = self.check({**ONE, "solo": "yes"})
         self.assertIn("solo must be true or false", problems["errors"])
 
+    def test_solo_with_parallel_mode_is_refused(self):
+        _, problems = self.check({**ONE, "solo": True, "mode": "parallel"})
+        self.assertTrue(any("solo mode runs one task at a time" in e for e in problems["errors"]))
+
     def test_the_shell_gets_a_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "relay.settings.json"
@@ -173,6 +177,14 @@ class RuntimeReview(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already built this task"):
             self.runtime.begin("reviewer", "codex", "gpt-test", "relay-live-codex.log")
 
+    def test_solo_follows_the_validated_settings_like_the_shell(self):
+        self.config({"solo": True, "idleChores": ["unknown"]})            # fails validation: the shell falls back to the defaults, so this is not solo either
+        self.assertFalse(self.runtime.solo())
+        self.config({"solo": True, "mode": "parallel"})
+        self.assertFalse(self.runtime.solo())
+        self.config({"solo": True})
+        self.assertTrue(self.runtime.solo())
+
     def test_an_unreadable_settings_file_does_not_turn_solo_on(self):
         (self.root / "relay.settings.json").write_text("[1]", encoding="utf-8")
         self.assertFalse(self.runtime.solo())
@@ -183,6 +195,7 @@ class Wiring(unittest.TestCase):
         lib = (ROOT / "template/relay-lib.sh").read_text(encoding="utf-8")
         self.assertIn("S_SOLO=0", lib)
         self.assertIn('[ "${S_SOLO:-0}" = 1 ] && return 0', lib)
+        self.assertIn('[ "$S_BUILDER_MODEL" = auto ] && [ "${S_SOLO:-0}" != 1 ]', lib)   # a task's recommended AI does not replace the one AI in solo mode
         kit = (ROOT / "template/relay-files.sh").read_bytes().decode("utf-8", "replace")
         self.assertIn('"${S_SOLO:-0}" != 1', kit)
 

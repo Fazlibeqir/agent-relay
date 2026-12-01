@@ -144,6 +144,7 @@ def validate(cfg, problems):
         elif len(backups) != len(set(backups)):
             errs.append(f"fallbackRoles.{role} contains duplicate providers")
     if cfg["mode"] not in ("serial", "parallel"): errs.append("mode must be serial or parallel")
+    elif cfg.get("solo") is True and cfg["mode"] == "parallel": errs.append("solo mode runs one task at a time: set the mode to serial (parallel needs two or more AIs)")
     workers = cfg["parallel"].get("workers")
     if not isinstance(workers, list) or any(w not in ("codex", "copilot", "opencode") for w in workers):
         errs.append("parallel.workers must list codex, copilot and opencode (Claude plans and reviews; it does not build in parallel)")
