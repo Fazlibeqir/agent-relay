@@ -1,0 +1,80 @@
+"""When the tests fail after a build, the builder is shown the failing lines and fixes them before the relay stops."""
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SH = (ROOT / "template/relay-files.sh").read_text(encoding="utf-8")
+BASH = shutil.which("bash")
+FUNC = re.search(r"(MAX_REPAIRS=.*?\nrepair_failed_round\(\) \{.*?\n\}\n)", SH, re.S)
+
+
+@unittest.skipUnless(BASH and FUNC, "needs bash")
+class Repair(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
+        self.p = Path(self.tmp.name)
+        for cmd in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", *cmd], cwd=self.p, check=True, capture_output=True)
+        (self.p / "test.log").write_text("ok line\nFAIL test_login: expected 2 got 3\nTraceback (most recent call last)\n")
+
+    def run_repair(self, pass_on, builder_says="", make_commit=True, max_repairs=2):
+        script = f'''
+log() {{ echo "LOG: $*" >&2; }}
+relay_runtime() {{ return 0; }}
+role_text() {{ printf '%s' "$2"; }}
+BUILD_ROLE_DEFAULT="You are the implementer."; HOUSE_RULES="HOUSE"; TASK_FILE=T.md; COMMIT_FILE=relay-commit.txt; TEST_CMD=./t; TEST_LOG=test.log
+task=T1; round=1; before=aaa; after=bbb
+builder_run() {{ echo "$1" > prompt.txt; LAST_OUT='{builder_says}'; {"echo fix >> f.txt" if make_commit else ":"}; return 0; }}
+apply_builder_commit() {{ [ -f f.txt ] && git add f.txt && git -c user.name=t -c user.email=t@t commit -qm "T1: fix" || true; }}
+calls=0
+verify_round() {{ calls=$((calls+1)); [ "$calls" -ge {pass_on} ]; }}
+{FUNC.group(1)}
+MAX_REPAIRS={max_repairs}
+repair_failed_round; rc=$?
+echo "rc=$rc calls=$calls after_is_head=$([ "$after" = "$(git rev-parse HEAD)" ] && echo yes || echo no)"
+'''
+        r = subprocess.run([BASH, "-c", script], cwd=self.p, capture_output=True, text=True, timeout=60)
+        return r.stdout.strip(), r.stderr, (self.p / "prompt.txt").read_text() if (self.p / "prompt.txt").exists() else ""
+
+    def test_a_fix_that_makes_the_tests_pass_lets_the_review_go_on(self):
+        out, err, prompt = self.run_repair(pass_on=1)
+        self.assertEqual(out, "rc=0 calls=1 after_is_head=yes")                  # the review sees the fix commit too
+        self.assertIn("the tests pass after the fix (attempt 1)", err)
+
+    def test_the_builder_is_shown_the_failing_lines_and_the_rules(self):
+        _, _, prompt = self.run_repair(pass_on=1)
+        for text in ("THE TESTS FAILED", "FAIL test_login: expected 2 got 3", "Traceback", "do not delete, skip, loosen or special-case a test",
+                     "ENVIRONMENT:", "COMMITTING", "HOUSE"):
+            self.assertIn(text, prompt)
+
+    def test_a_second_attempt_is_made_when_the_first_does_not_fix_it(self):
+        out, err, _ = self.run_repair(pass_on=2)
+        self.assertEqual(out, "rc=0 calls=2 after_is_head=yes")
+        self.assertIn("attempt 2 of 2", err)
+
+    def test_it_gives_up_after_the_limit_so_the_relay_can_stop(self):
+        out, _, _ = self.run_repair(pass_on=99)
+        self.assertEqual(out, "rc=1 calls=2 after_is_head=yes")
+
+    def test_zero_attempts_means_off(self):
+        out, _, _ = self.run_repair(pass_on=1, max_repairs=0)
+        self.assertEqual(out, "rc=1 calls=0 after_is_head=no")
+
+    def test_an_environment_problem_is_not_retried(self):
+        out, err, _ = self.run_repair(pass_on=1, builder_says="ENVIRONMENT: no graphics device", make_commit=False)
+        self.assertEqual(out.split()[:2], ["rc=1", "calls=0"])
+        self.assertIn("changed nothing", err)
+
+
+class Wiring(unittest.TestCase):
+    def test_the_loop_repairs_before_it_stops_and_only_then_reports_blocked(self):
+        self.assertIn("repair_failed_round || { relay_runtime event blocked", SH)
+        self.assertIn('[ "${VERIFY_QUIET:-0}" = 1 ] || relay_runtime event blocked "Tests did not pass', SH)
+
+
+if __name__ == "__main__":
+    unittest.main()

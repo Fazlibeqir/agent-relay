@@ -33,6 +33,9 @@ DEFAULTS = {
     "mode": "serial",
     "parallel": {"workers": ["codex", "copilot", "opencode"]},
     "fallbackMaxPerDay": 10,
+    # nearLimit: move to the next AI BEFORE one runs out. When Claude or Codex reports a usage window at or above this share (0.9 = 90%) that has not reset yet,
+    # the relay tries the other AIs first and uses that one only when none of them can. 0 turns it off. Only what the tool itself reported is used.
+    "nearLimit": 0.9,
     "models": {"copilot": "auto", "opencode": "opencode/deepseek-v4.1-flash-free", "advisor": "claude-opus-5-5"},
     "idleChores": ["backend", "digest"],
     "capabilities": {p: ["repository", "shell"] for p in PROVIDERS},
@@ -85,7 +88,7 @@ def load(path):
         if not isinstance(val, dict):
             problems["errors"].append(f"role {role}: must be an object"); continue
         cfg["roles"][role] = {**cfg["roles"][role], **val} if val.get("provider", cfg["roles"][role].get("provider")) == cfg["roles"][role].get("provider") else dict(val)
-    for k in ("fallbackBuilders", "fallbackMaxPerDay", "idleChores"):
+    for k in ("fallbackBuilders", "fallbackMaxPerDay", "idleChores", "nearLimit"):
         if k in raw: cfg[k] = raw[k]
     fallback_roles = raw.get("fallbackRoles")
     if isinstance(fallback_roles, dict):
@@ -141,6 +144,8 @@ def validate(cfg, problems):
     if not isinstance(fb, list) or any(x not in ["copilot", "opencode", "codex"] + cfg.get("_custom", []) for x in fb): errs.append("fallbackBuilders must be a list of copilot / opencode / codex / custom AIs")
     elif b.get("provider") in fb: problems["warnings"].append(f"builder {b.get('provider')} removed from its own fallback chain")
     if not isinstance(cfg["fallbackMaxPerDay"], int) or not 0 <= cfg["fallbackMaxPerDay"] <= 200: errs.append("fallbackMaxPerDay must be 0-200")
+    nl = cfg["nearLimit"]
+    if isinstance(nl, bool) or not isinstance(nl, (int, float)) or not (nl == 0 or 0.5 <= nl <= 0.99): errs.append("nearLimit must be 0 (off) or between 0.5 and 0.99")
     for role, backups in cfg["fallbackRoles"].items():
         if role not in ("dispatcher", "reviewer"):
             errs.append(f"fallbackRoles: unknown role '{role}'")
@@ -207,6 +212,7 @@ def shell(path):
     for role in ("dispatcher", "reviewer"):
         out.append(f"S_{role.upper()}_FALLBACKS='{' '.join(cfg['fallbackRoles'][role])}'")
     out.append(f"S_FALLBACK_MAX='{cfg['fallbackMaxPerDay']}'")
+    out.append(f"S_NEAR_LIMIT='{cfg['nearLimit']}'")
     out.append(f"S_MODE='{cfg['mode']}'")
     out.append(f"S_SOLO='{1 if cfg.get('solo') is True else 0}'")
     out.append(f"S_PARALLEL_WORKERS='{' '.join(cfg['parallel']['workers'])}'")
