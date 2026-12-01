@@ -8,7 +8,8 @@ File: relay.settings.json next to relay.sh (ignored by git). Missing, unreadable
 what the relay did before this file existed. Environment variables set in relay.sh (CLAUDE_MODEL, CODEX_MODEL, FALLBACKS, ...) still win.
 
 Roles: dispatcher, builder, reviewer, cleaner. Dispatcher and reviewer can fall back to another installed tool.
-Reviews must use a different model from every builder that worked on the current round.
+Reviews must use a different model from every builder that worked on the current round, unless "solo": true (one AI does every role:
+it then reviews its own work, the tests still run, and the review is marked solo).
 """
 import json, os, pathlib, re, sys
 
@@ -21,6 +22,8 @@ DEFAULTS = {
         "reviewer":   {"provider": "claude", "model": "claude-sonnet-5-5", "effort": "high"},
         "cleaner":    {"provider": "none"},
     },
+    # solo = one AI plays every role, so the same model may review what it built. Off by default: a second AI catches what the first misses.
+    "solo": False,
     "fallbackBuilders": ["copilot", "opencode"],
     "fallbackRoles": {"dispatcher": ["codex", "copilot", "opencode"], "reviewer": ["copilot", "opencode", "codex"]},
     # serial = one task at a time. parallel = the dispatcher hands different tasks to different builders at the same time, each in its own worktree;
@@ -87,6 +90,9 @@ def load(path):
         cfg["fallbackRoles"].update(fallback_roles)
     elif fallback_roles is not None:
         problems["errors"].append("fallbackRoles must be an object")
+    if "solo" in raw:
+        if isinstance(raw["solo"], bool): cfg["solo"] = raw["solo"]
+        else: problems["errors"].append("solo must be true or false")
     if "mode" in raw: cfg["mode"] = raw["mode"]
     par = raw.get("parallel")
     if isinstance(par, dict): cfg["parallel"] = {**cfg["parallel"], **par}
@@ -122,7 +128,10 @@ def validate(cfg, problems):
         if roles[role].get("provider", "none") == "none": errs.append(f"role {role} cannot be none")
     b, rv = roles["builder"], roles["reviewer"]
     if b.get("provider") == rv.get("provider") and (b.get("model", "auto") == rv.get("model", "auto") or "auto" in (b.get("model"), rv.get("model"))):
-        errs.append("reviewer must be a different model from the builder (no self-review)")
+        if cfg.get("solo") is True:
+            problems["warnings"].append("solo mode: the same AI builds and reviews, so a mistake it makes can pass its own review. The tests still run and HUMAN gates stay yours.")
+        else:
+            errs.append("reviewer must be a different model from the builder (no self-review). To use one AI for everything, turn on solo mode.")
     fb = cfg["fallbackBuilders"]
     if not isinstance(fb, list) or any(x not in ["copilot", "opencode", "codex"] + cfg.get("_custom", []) for x in fb): errs.append("fallbackBuilders must be a list of copilot / opencode / codex / custom AIs")
     elif b.get("provider") in fb: problems["warnings"].append(f"builder {b.get('provider')} removed from its own fallback chain")
@@ -182,6 +191,7 @@ def shell(path):
         out.append(f"S_{role.upper()}_FALLBACKS='{' '.join(cfg['fallbackRoles'][role])}'")
     out.append(f"S_FALLBACK_MAX='{cfg['fallbackMaxPerDay']}'")
     out.append(f"S_MODE='{cfg['mode']}'")
+    out.append(f"S_SOLO='{1 if cfg.get('solo') is True else 0}'")
     out.append(f"S_PARALLEL_WORKERS='{' '.join(cfg['parallel']['workers'])}'")
     out.append(f"S_COPILOT_MODEL='{cfg['models']['copilot']}'")
     out.append(f"S_OPENCODE_MODEL='{cfg['models']['opencode']}'")

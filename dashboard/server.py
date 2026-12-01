@@ -605,6 +605,36 @@ def set_mode(relay, mode):
     return save_settings(relay, raw)
 
 
+SOLO_MODELS = {"claude": "claude-sonnet-5-5", "codex": "gpt-6.1-sol", "opencode": "opencode/deepseek-v4.1-flash-free", "copilot": "auto"}
+
+
+def set_solo(relay, provider):
+    """Solo mode: one AI plays every role. provider=None only switches solo off (the roles stay as they are). With a provider, the dispatcher, builder and
+    reviewer all use it, with a named model (so a task's recommended AI cannot pull in a tool the person does not have), and the work runs one task at a time.
+    Validated and written like any other save; every other key in the file is kept."""
+    f = pathlib.Path(relay) / "relay.settings.json"
+    raw = {}
+    if f.exists():
+        try: raw = json.loads(f.read_text(encoding="utf-8-sig"))
+        except ValueError: return False, {"errors": ["relay.settings.json cannot be read. Fix it under AIs & settings first."], "warnings": []}
+        if not isinstance(raw, dict): return False, {"errors": ["relay.settings.json must be an object"], "warnings": []}
+    if provider in (None, ""):
+        raw["solo"] = False
+        return save_settings(relay, raw)
+    mod = settings_module(relay)
+    if provider not in mod.PROVIDERS: return False, {"errors": ["solo mode needs a built-in AI: " + ", ".join(mod.PROVIDERS)], "warnings": []}
+    model = SOLO_MODELS.get(provider, "auto")
+    roles = dict(raw.get("roles") or {}) if isinstance(raw.get("roles"), dict) else {}
+    for role in ("dispatcher", "builder", "reviewer"):
+        old = roles.get(role) if isinstance(roles.get(role), dict) else {}
+        keep_effort = old.get("effort") if old.get("provider") == provider and old.get("effort") not in (None, "", "auto") else ("high" if provider in ("claude", "codex") else "")
+        roles[role] = {"provider": provider, "model": model, **({"effort": keep_effort} if keep_effort else {})}
+    raw["roles"] = roles
+    raw["solo"] = True
+    raw["mode"] = "serial"
+    return save_settings(relay, raw)
+
+
 def save_settings(relay, body):
     """Validate a candidate settings object with the same rules the relay uses; write atomically only if it passes."""
     mod = settings_module(relay)
@@ -1001,6 +1031,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 ok, problems = save_settings(self.relay, keep_unmanaged_settings(self.relay, body))
                 return reply({"saved": ok, **problems}, 200 if ok else 400)
+            if path == "/api/settings/solo":
+                provider = body.get("provider")
+                ok, problems = set_solo(self.relay, str(provider) if provider else None)
+                return reply({"saved": ok, "solo": bool(provider) and ok, **problems}, 200 if ok else 400)
             if path == "/api/settings/mode":
                 ok, problems = set_mode(self.relay, str(body.get("mode", "")))
                 return reply({"saved": ok, "mode": str(body.get("mode", "")), **problems}, 200 if ok else 400)

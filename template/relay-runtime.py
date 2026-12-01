@@ -238,6 +238,11 @@ class Runtime:
             raise ValueError("Relay settings must be an object")
         return cfg
 
+    def solo(self):
+        """Solo mode (relay.settings.json \"solo\": true): one AI plays every role, so it may review what it built."""
+        try: return self.config().get("solo") is True
+        except ValueError: return False
+
     def project_access(self):
         if (self.root / "relay.sh").exists():
             return {"checkedOnly": False, "tools": {}}
@@ -327,7 +332,9 @@ class Runtime:
         n = limits["sameFailureLimit"]
         if len(failed_provider) >= n and len({c.get("outputHash") for c in failed_provider[-n:]}) == 1:
             return False, "same failure repeated; try another provider"
-        if role == "reviewer" and state.get("phase") == "reviewing":
+        if role == "reviewer" and self.solo():
+            pass   # solo mode: the builder's model may review its own work (the review is marked solo)
+        elif role == "reviewer" and state.get("phase") == "reviewing":
             builders = task_builders(state)
             if not builders:
                 return False, "No builder model was recorded for this task"
@@ -393,7 +400,7 @@ class Runtime:
                 self.restore_review(state)
             else:
                 self.check_reviewer(state, call)
-        elif call["role"] == "reviewer" and call.get("reportedModel"):
+        elif call["role"] == "reviewer" and call.get("reportedModel") and not self.solo():
             if any(call_models(call) & call_models(built) for built in task_builders(state)):
                 self.reject_reviewer(state, call, "self_review_rejected", "Reviewer used the builder's model.")
         state.pop("activeCall", None)
@@ -401,6 +408,11 @@ class Runtime:
         self.save(state)
 
     def check_reviewer(self, state, call):
+        if self.solo():
+            state["independentReview"] = call["id"]
+            state["soloReview"] = call["id"]
+            self.event(state, "activity", "Solo review: the same AI built and reviewed this task (solo mode)")
+            return
         reviewers = call_models(call)
         builders = [call_models(built) for built in task_builders(state)]
         if not reviewers or not builders or not all(builders):
@@ -764,7 +776,7 @@ class Runtime:
         review = {
             "id": uuid.uuid4().hex, "number": len(revisions) + 1, "build": evidence["head"],
             "codeHash": evidence["codeHash"], "evidence": evidence["log"], "taskHash": task_hash,
-            "status": "pending", "toTry": note,
+            "status": "pending", "toTry": note, "solo": state.get("soloReview") == review_call,
         }
         revisions.append(review)
         for item in state.get("artifacts", {}).get(task, []):
