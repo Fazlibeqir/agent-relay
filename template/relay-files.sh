@@ -169,7 +169,9 @@ HOUSE_RULES="PROJECT RULES:
   type, action, why and details (type is other, or push to ask for an upload of the work branch; action says what you want to do, why says why the task needs it, details names the files,
   commands or services involved), then carry on with everything else, or start your final message with BLOCKED. The person decides in the app; their decisions are listed at the end of your next prompt."
 
-BUILD_PROMPT="You are the implementer for this project. Follow AGENTS.md exactly.
+BUILD_ROLE_DEFAULT="You are the implementer for this project. Follow AGENTS.md exactly."
+REVIEW_ROLE_DEFAULT="You are the reviewer. Do not write application code."
+BUILD_PROMPT="$BUILD_ROLE_DEFAULT
 Continue any existing work on the current task; do not discard edits left by an earlier attempt.
 Read $TASK_FILE (the task and its gates) and, if it exists, $REVIEW_FILE. Fix every issue in $REVIEW_FILE first; otherwise work on the open AUTO gates.
 For each open AUTO gate, add or extend automated tests so that the command named in the gate proves it, and make sure the project's single test command
@@ -231,7 +233,7 @@ Uncommitted files the implementer left (should be none): ${dirty:-none}
 Implementer's last words:
 $builder_said
 
-You are the reviewer. Do not write application code. Read $TASK_FILE and inspect this round's commits (git log / git show over the range above).
+$(role_text reviewer "$REVIEW_ROLE_DEFAULT") Read $TASK_FILE and inspect this round's commits (git log / git show over the range above).
 Never trust the implementer's claims: the test output above and $TEST_LOG are this run's evidence.
 You get ONE turn: do not start background commands, monitors, schedules or wake-ups, and do not finish until every file update below is done.
 Update the task file $task_path directly:
@@ -333,7 +335,7 @@ while true; do
       log "round $round — $BUILDER_DESC"
       log "round $round — $task — $BUILDER_WHO building"
       before=$(git rev-parse HEAD)
-      builder_run "$BUILD_PROMPT
+      builder_run "${BUILD_PROMPT/"$BUILD_ROLE_DEFAULT"/"$(role_text builder "$BUILD_ROLE_DEFAULT")"}
 $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocked "Builder could not finish $task"; exit 1; }
       builder_said=$(tail -n 40 <<<"$LAST_OUT")
       ;;

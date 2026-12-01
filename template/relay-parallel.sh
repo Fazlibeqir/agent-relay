@@ -89,7 +89,8 @@ par_lane_build() {  # par_lane_build <id> <provider> <dir> <main log>: runs in a
     common=$(cygpath -w "$(cd "$(git rev-parse --git-common-dir)" && pwd)"); own=$(cygpath -w "$(git rev-parse --absolute-git-dir)")
     CODEX_ARGS=(--sandbox workspace-write --add-dir "$common"); [ "$own" = "$common" ] || CODEX_ARGS+=(--add-dir "$own")
   fi
-  prompt=${BUILD_PROMPT//"current git branch ($BRANCH)"/"current git branch ($(par_branch "$id"))"}
+  prompt=${BUILD_PROMPT/"$BUILD_ROLE_DEFAULT"/"$(role_text builder "$BUILD_ROLE_DEFAULT")"}
+  prompt=${prompt//"current git branch ($BRANCH)"/"current git branch ($(par_branch "$id"))"}
   prompt=${prompt//"Run that command yourself before you finish and fix every failure."/"Other builders work at the same time on other tasks, so do NOT run the whole suite: run only the checks for the gates you changed (the relay runs the full suite after merging your work) and fix every failure."}
   ROLE_NOW=builder; : > relay-builder.identity; rm -f "$COMMIT_FILE"; LAST_OUT=""
   if [ "$prov" = codex ]; then codex_pick; codex_run "$prompt"; rc=$?

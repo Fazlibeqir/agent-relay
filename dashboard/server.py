@@ -636,6 +636,65 @@ def set_solo(relay, provider):
     return save_settings(relay, raw)
 
 
+ROLE_DEFAULTS = {
+    "builder": "You are the implementer for this project. Follow AGENTS.md exactly.",
+    "reviewer": "You are the reviewer. Do not write application code.",
+    "dispatcher": "", "cleaner": "",
+}
+ROLE_NOTES = {
+    "builder": "Opens the build prompt of the task-file runner (and of parallel builders). The rules about commits, tests, gates and permissions come after it and cannot be removed.",
+    "reviewer": "Opens the review prompt of the task-file runner. The rules about evidence, gates and the review log come after it and cannot be removed.",
+    "dispatcher": "Not used by the task-file runner (it picks tasks without an AI). Used by runners that ask an AI to pick the next task.",
+    "cleaner": "Reserved: no runner uses a cleaner prompt yet.",
+}
+
+
+def roles_module():
+    spec = importlib.util.spec_from_file_location("relay_roles", appapi.TEMPLATE / "relay-roles.py")
+    mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
+def roles_state(relay):
+    """Every role: the text in force, where it comes from, and the text of each level (project, app) so the page can show a diff before saving."""
+    mod = roles_module(); root = str(relay) if relay else None
+    out = []
+    for role in mod.ROLES:
+        eff = mod.resolve(role, ROLE_DEFAULTS[role], root)
+        levels = {}
+        for name, base in (("project", mod.project_dir(root) if root else None), ("app", mod.app_dir() / "roles")):
+            text, problem = (mod.read_role(base / (role + ".md")) if base else (None, None))
+            levels[name] = {"text": text, "problem": problem}
+        out.append({"role": role, "source": eff["source"], "text": eff["text"], "hash": eff["hash"], "builtin": ROLE_DEFAULTS[role], "levels": levels,
+                    "note": ROLE_NOTES[role], "problems": eff["problems"]})
+    return {"ok": True, "roles": out, "maxBytes": mod.MAX_BYTES, "running": bool(relay and appapi.relay_running(relay)), "hasProject": bool(relay)}
+
+
+def roles_write(relay, role, scope, text):
+    mod = roles_module()
+    if role not in mod.ROLES: return False, "unknown role"
+    if scope not in ("project", "app"): return False, "scope must be project or app"
+    if scope == "project" and not relay: return False, "Choose a project first."
+    if relay and appapi.relay_running(relay): return False, "Stop the relay first: a change made while an AI is working would be put back. It takes effect from the next agent call."
+    root = str(relay) if relay else None
+    base = mod.project_dir(root) if scope == "project" else mod.app_dir() / "roles"
+    path = base / (role + ".md")
+    if text is None:                                                              # reset: remove the file, the next level (or the built-in text) applies again
+        try: path.unlink()
+        except FileNotFoundError: pass
+        except OSError as ex: return False, str(ex)
+    else:
+        data = text.replace("\r\n", "\n").strip()
+        if not data: return False, "The role text is empty. Use Reset to go back to the built-in text."
+        if "\x00" in data or len(data.encode("utf-8")) > mod.MAX_BYTES: return False, "Keep the role text to text under %d KB." % (mod.MAX_BYTES // 1024)
+        base.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp"); tmp.write_text(data + "\n", encoding="utf-8"); os.replace(str(tmp), str(path))
+    if root:
+        try: mod.snapshot(root)                                                   # the owner's change is the new baseline the relay protects
+        except OSError: pass
+    return True, ""
+
+
 def save_settings(relay, body):
     """Validate a candidate settings object with the same rules the relay uses; write atomically only if it passes."""
     mod = settings_module(relay)
@@ -1065,6 +1124,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 ok, problems = save_settings(self.relay, keep_unmanaged_settings(self.relay, body))
                 return reply({"saved": ok, **problems}, 200 if ok else 400)
+            if path == "/api/roles/save":
+                ok, err = roles_write(Handler.relay, str(body.get("role", "")), str(body.get("scope", "project")), str(body.get("text", "")))
+                return reply({"ok": ok, "error": err, **(roles_state(Handler.relay) if ok else {})}, 200 if ok else 400)
+            if path == "/api/roles/reset":
+                ok, err = roles_write(Handler.relay, str(body.get("role", "")), str(body.get("scope", "project")), None)
+                return reply({"ok": ok, "error": err, **(roles_state(Handler.relay) if ok else {})}, 200 if ok else 400)
             if path == "/api/settings/solo":
                 provider = body.get("provider")
                 ok, problems = set_solo(self.relay, str(provider) if provider else None)
@@ -1188,6 +1253,7 @@ class Handler(BaseHTTPRequestHandler):
                 try: since = int((parse_qs(urlsplit(p).query).get("since") or ["0"])[0])
                 except ValueError: since = 0
                 return reply(speech.LIVE.poll(since))
+            if p == "/api/roles": return reply(roles_state(self.relay))
             if p == "/api/settings": return reply(settings_state(self.relay))
             if p in ("/digest", "/digest/"):
                 if not self.relay: return self._send(200, "<p>Choose a project first.</p>", "text/html; charset=utf-8")

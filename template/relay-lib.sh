@@ -84,7 +84,9 @@ run() {  # run <label> <prompt> <command...> — the prompt goes in on stdin; re
       call_id=$(RELAY_ACCESS_CLI="$access_cli" relay_runtime begin "${ROLE_NOW:-builder}" "$label" "${CODEX_PICK_MODEL:-auto}" "$live") || return 1
     fi
     date +%s > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
+    roles_snapshot
     printf '%s\n' "$prompt" | timeout --kill-after=60 "${AGENT_TIMEOUT:-$S_AGENT_TIMEOUT}" "$@" > "$live" 2>&1; rc=${PIPESTATUS[1]}
+    roles_guard
     echo 0 > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
     if [ "$label" = claude ]; then out=$(python relay-claude-result.py < "$live"); else out=$(cat "$live"); fi
     printf '%s\n' "===== $label  $(date '+%F %T')  rc=$rc =====" "$out" >> "$LOG"
@@ -227,6 +229,25 @@ builder_run() {  # builder_run <prompt> — the builder role (settings), then th
 
 # both CLIs read the prompt from stdin: long multi-line prompts survive Windows argument quoting
 # claude -p gets one turn: tools that wait or schedule for later would end it before the work is done.
+# Role files (see relay-roles.py): the owner's text for a role replaces the built-in sentence that names it; the rules in the prompts stay in code.
+role_text() {  # role_text <role> <built-in text>: the role file's text when there is one, else the built-in text, unchanged
+  local out errs
+  if [ -f relay-roles.py ] && { [ -d .relay/roles ] || [ -d "${APPDATA:-/nonexistent}/AgentRelay/roles" ] || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/AgentRelay/roles" ]; }; then
+    errs=$(mktemp 2>/dev/null || echo .relay-roles.err)
+    out=$(RELAY_ROLE_DEFAULT="$2" python relay-roles.py get "$1" 2>"$errs") || out=$2
+    if [ -s "$errs" ]; then while IFS= read -r l; do log "$l"; done < "$errs"; fi
+    [ "$errs" = .relay-roles.err ] || rm -f "$errs"
+  else out=$2; fi
+  printf '%s' "$out"
+}
+roles_snapshot() { if [ -d .relay/roles ] && [ -f relay-roles.py ]; then python relay-roles.py snapshot 2>/dev/null; fi; return 0; }
+roles_guard() {   # after any AI has run: put back any change it made to the role files (only the app may change them)
+  if [ ! -d .relay/roles.snapshot ] || [ ! -f relay-roles.py ]; then return 0; fi
+  local msg rc; msg=$(python relay-roles.py guard 2>&1); rc=$?
+  if [ "$rc" -eq 3 ]; then log "$msg"; relay_runtime event blocked "An AI changed a role file; it was put back. Change role files in the app." >/dev/null 2>&1; fi
+  return 0
+}
+
 reviewer_independent() {
   local provider=$1 model=$2 built_provider built_model
   [ "${S_SOLO:-0}" = 1 ] && return 0   # solo mode: one AI plays every role, so it may review its own build
