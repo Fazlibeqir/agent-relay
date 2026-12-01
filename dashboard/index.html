@@ -169,6 +169,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
     </section>
     <div class="card"><h2>Settings: who does what (applies from the next agent call, no restart)</h2>
       <div id="setmsg"></div><div id="setform" class="mute">loading…</div>
+      <details id="rolebox" class="card" style="margin-top:14px"><summary><b>Roles</b> <span class="mute small">what each AI role is told. You can read and change it here.</span></summary><div id="roleform" class="mute">loading…</div></details>
       <div style="margin-top:10px"><button id="setsave">Save</button> <button id="setreload">Reload</button> <span class="mute small" id="setnote"></span> <span class="warnc small" id="setdirty" role="status"></span></div></div>
     <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div></div>
     <div class="card" id="phonecard"><h2>Phones</h2><div id="phonebox" class="mute">loading…</div></div>
@@ -1101,6 +1102,32 @@ function fillRole(r,keepModel,keepEffort){
   if(!ef.length){const current=copilotUsesDefaultEffort(prov,ms.value)?"":keepEffort;es.innerHTML=current?selOpts([{id:current,label:current}],current):"<option value=''>default</option>";es.disabled=!current;return}
   const autoE=isBuilder?'<option value="auto">auto (follow each task)</option>':"";
   es.innerHTML=selOpts(ef.map(x=>({id:x,label:x})),keepEffort,autoE);if(keepEffort==="auto"&&autoE)es.value="auto"}
+/* ------------------------------------------------------------ roles: the text each AI role is told, as files the owner can read and change */
+async function loadRoles(){
+  const box=$("#roleform");if(!box)return;let s;try{s=await get("/api/roles")}catch(e){box.textContent="Roles could not load.";return}
+  if(!s.ok){box.textContent=s.error||"Roles could not load.";return}
+  const src={project:"this project's file",app:"your app-wide file","built-in":"built in"};
+  box.innerHTML=`<p class="small mute" style="margin:6px 0">The rules about commits, tests, gates and permissions stay in the relay and come after this text: a role file cannot remove them. AIs cannot change these files; the relay puts a change back. ${s.running?'<b class="warnc">The relay is running: stop it to save a change.</b>':""}</p>`+
+    s.roles.map(r=>`<div class="card" style="margin:8px 0;padding:10px 12px"><div class="row"><b>${esc(r.role)}</b><span class="small mute">${esc(src[r.source]||r.source)}${r.source!=="built-in"?" ("+esc(r.hash)+")":""}</span></div>
+      <div class="small mute" style="margin:2px 0 6px">${esc(r.note)}</div>
+      ${r.problems.map(p=>`<div class="small warnc">${esc(p)}</div>`).join("")}
+      <textarea data-role="${esc(r.role)}" rows="3" maxlength="${s.maxBytes}" aria-label="Text for the ${esc(r.role)} role" style="width:100%">${esc(r.text)}</textarea>
+      <div class="row2" style="margin-top:6px"><label class="small">Save for <select data-role-scope="${esc(r.role)}"><option value="project" ${s.hasProject?"":"disabled"}>this project</option><option value="app">every project on this computer</option></select></label>
+      <button data-role-save="${esc(r.role)}" ${s.running?"disabled":""}>Save…</button>
+      <button data-role-reset="${esc(r.role)}" ${s.running||r.source==="built-in"?"disabled":""}>Reset to ${r.levels.app.text!==null&&r.source==="project"?"the app-wide text":"built in"}</button>
+      <span class="small" data-role-msg="${esc(r.role)}" role="status"></span></div></div>`).join("");
+  const scopeOf=role=>box.querySelector('[data-role-scope="'+role+'"]').value,msg=(role,t,c)=>{const n=box.querySelector('[data-role-msg="'+role+'"]');n.className="small "+(c||"mute");n.textContent=t};
+  box.querySelectorAll("[data-role-save]").forEach(b=>b.onclick=async()=>{
+    const role=b.dataset.roleSave,r=s.roles.find(x=>x.role===role),text=box.querySelector('[data-role="'+role+'"]').value,scope=scopeOf(role);
+    const before=(r.levels[scope].text!==null?r.levels[scope].text:r.text).split("\n"),after=text.trim().split("\n");
+    const added=after.filter(l=>!before.includes(l)),removed=before.filter(l=>!after.includes(l));
+    if(!added.length&&!removed.length){msg(role,"Nothing changed.");return}
+    const ok=await RelayDialog.ask({heading:"Save the "+role+" role?",action:"Save",detail:"Saved for "+(scope==="project"?"this project":"every project on this computer")+". It is used from the next AI call.\n\n"+removed.map(l=>"- "+l).join("\n")+(removed.length?"\n":"")+added.map(l=>"+ "+l).join("\n")});
+    if(!ok)return;const j=await post("/api/roles/save",{role,scope,text});if(!j.ok){msg(role,j.error||"Could not save.","bad");return}loadRoles()});
+  box.querySelectorAll("[data-role-reset]").forEach(b=>b.onclick=async()=>{
+    const role=b.dataset.roleReset,scope=scopeOf(role);
+    if(!await RelayDialog.ask({heading:"Reset the "+role+" role?",action:"Reset",detail:"Removes the "+(scope==="project"?"project":"app-wide")+" file for this role. The next level, or the built-in text, applies again."}))return;
+    const j=await post("/api/roles/reset",{role,scope});if(!j.ok){msg(role,j.error||"Could not reset.","bad");return}loadRoles()})}
 async function skipBaseline(){
   if(!await RelayDialog.ask({heading:"Skip the baseline test run?",detail:"The relay goes straight on. Nothing is marked as passed, so the first round runs the full suite instead.",action:"Skip baseline"}))return;
   const r=await post("/api/relay/skip-baseline");if(!r.ok)RelayDialog.show(r.error||"Could not skip it.",true);setTimeout(tick,1500)}
@@ -1109,6 +1136,7 @@ async function showAbout(){
   await RelayDialog.ask({heading:"Agent Relay",detail:"Version "+(a.version||"unknown")+"\nPython "+(a.python||"?")+" on "+(a.platform||"?")+"\n"+(a.repo||""),action:"Close",hideCancel:true});
 }
 async function loadSettings(){
+  loadRoles();
   window.SETDIRTY=false;{const n=$("#setdirty");if(n)n.textContent=""}
   const models=get("/api/models",3000).catch(()=>null);
   let s;try{s=await get("/api/settings")}catch(error){$("#setform").textContent="Settings could not load. Press Reload to retry.";return}
