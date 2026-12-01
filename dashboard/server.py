@@ -720,6 +720,9 @@ class Handler(BaseHTTPRequestHandler):
                                  body.get("rounds", 2), models=body.get("models") if isinstance(body.get("models"), dict) else None, remote=str(body.get("remote", ""))[:300],
                                  notes=str(body.get("notes", ""))[:60000], settings=self._council_settings(), kind="ux" if ux else "plan", app_dir=HERE if ux else None,
                                  snapshot=str(body.get("snapshot", ""))[:200000])
+        if path == "/api/council/talk":
+            return council.talk_send(rel, str(body.get("id", "")), str(body.get("text", "")), settings=self._council_settings(), ai=str(body.get("ai", "")))
+        if path == "/api/council/talk/link": return council.talk_link(rel, str(body.get("id", "")), str(body.get("run", "")))
         if path == "/api/council/extend": return council.extend(rel, str(body.get("run", "")), settings=self._council_settings())
         if path == "/api/council/save": return council.save_to_project(rel, str(body.get("run", "")))
         return {"ok": False, "error": "unknown request"}
@@ -738,6 +741,8 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/council/status": return council.status(self.relay, one("run"))
         if u.path == "/api/council/doc": return council.read_doc(self.relay, one("run"), one("name"))
         if u.path == "/api/council/runs": return council.list_runs(self.relay)
+        if u.path == "/api/council/talks": return council.talk_list(self.relay)
+        if u.path == "/api/council/talk": return council.talk_get(self.relay, one("id"))
         return {"ok": False, "error": "unknown request"}
 
     def _reviewer_model(self):
