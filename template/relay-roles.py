@@ -52,22 +52,29 @@ def resolve(role, default, root=None):
     return {"role": role, "source": "built-in", "text": default, "hash": hashlib.sha256(default.encode("utf-8")).hexdigest()[:12], "path": "", "problems": problems}
 
 
-def snapshot_dir(root=None):
-    return pathlib.Path(root or os.getcwd()) / ".relay" / "roles.snapshot"
+def snapshot_dir(root=None, sub="roles"):
+    return pathlib.Path(root or os.getcwd()) / ".relay" / (sub + ".snapshot")
 
 
 def snapshot(root=None):
-    src, dst = project_dir(root), snapshot_dir(root)
-    shutil.rmtree(dst, ignore_errors=True)
-    dst.mkdir(parents=True, exist_ok=True)
-    if src.is_dir():
-        for p in src.iterdir():
-            if p.is_file() and p.suffix == ".md": shutil.copyfile(p, dst / p.name)
+    """Remember the role files and the skill files (relay-skills.py): only the app changes either."""
+    for sub in ("roles", "skills"):
+        src, dst = pathlib.Path(root or os.getcwd()) / ".relay" / sub, snapshot_dir(root, sub)
+        shutil.rmtree(dst, ignore_errors=True)
+        dst.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            for p in src.iterdir():
+                if p.is_file() and p.suffix == ".md": shutil.copyfile(p, dst / p.name)
 
 
 def guard(root=None):
-    """Put the role files back as the snapshot has them. Returns the names that had been changed, added or removed."""
-    src, snap = project_dir(root), snapshot_dir(root)
+    """Put the role and skill files back as the snapshot has them. Returns the names that had been changed, added or removed (skills as skills/<name>)."""
+    out = _guard_dir(project_dir(root), snapshot_dir(root))
+    out += ["skills/" + n for n in _guard_dir(pathlib.Path(root or os.getcwd()) / ".relay" / "skills", snapshot_dir(root, "skills"))]
+    return sorted(out)
+
+
+def _guard_dir(src, snap):
     if not snap.is_dir(): return []
     changed = []
     before = {p.name: p.read_bytes() for p in snap.iterdir() if p.is_file()}

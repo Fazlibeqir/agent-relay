@@ -223,12 +223,16 @@ print(", ".join(seen))' 2>/dev/null)
   task_reviews=$(( $(git log --format=%s | awk -v r="relay: loop state — review $task" -v d="relay: loop state — dispatch $task" \
     '$0 == d { exit } $0 == r { n++ } END { print n + 0 }') + 1 ))
   backup=$(mktemp 2>/dev/null || echo ".relay-task-backup"); cp "$task_path" "$backup" 2>/dev/null || : > "$backup"
+  # relay-checked skills (relay-skills.py): the relay itself checks what the task's 'Skill:' line asks for and hands the result over as evidence
+  skill_evidence=""; if [ -f relay-skills.py ]; then skill_evidence=$(python relay-skills.py evidence "$task_path" --before "$before" --after "$after" --suite "$suite" 2>/dev/null | tr -d '\r'); fi
+  [ -z "$skill_evidence" ] || log "skills: $(head -n 1 <<<"$skill_evidence" | cut -c1-60)… ($(grep -c ' FAIL ' <<<"$skill_evidence") failing)"
   claude_run reviewer "THIS ROUND: task '$task' (file $task_path) — review number $task_reviews for this task (limit $MAX_TASK_ROUNDS).
 Commits by the implementer: $before..$after ($(git rev-list --count "$before..$after") commits).
 Built by: ${built_by:-unknown}
 Test command ($TEST_CMD) on HEAD $(git rev-parse --short HEAD): $suite.
 Last test lines:
 $(tail -n 12 "$TEST_LOG")
+${skill_evidence:+$skill_evidence}
 Uncommitted files the implementer left (should be none): ${dirty:-none}
 Implementer's last words:
 $builder_said
