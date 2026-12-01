@@ -157,7 +157,8 @@ def whisper_installed():
 
 
 def whisper_supports(lang):
-    return (lang or "").split("-")[0].lower() in WHISPER_LANGS
+    code = (lang or "").split("-")[0].lower()
+    return code == "auto" or code in WHISPER_LANGS
 
 
 def whisper_info():
@@ -281,12 +282,12 @@ class WhisperServer:
             time.sleep(10)
 
     def transcribe(self, wav_bytes, code):
-        """Text for one sentence, or None when the server could not do it."""
+        """{text, logprob, nospeech, detected, detectedProb} for one sentence, or None when the server could not do it."""
         port = self.ensure()
         if not port: return None
         boundary = uuid.uuid4().hex
         parts = []
-        for k, v in (("temperature", "0.0"), ("response_format", "json"), ("language", code)):
+        for k, v in (("temperature", "0.0"), ("response_format", "verbose_json"), ("language", code)):
             parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (boundary, k, v)).encode())
         parts.append(("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n" % boundary).encode() + wav_bytes + b"\r\n")
         parts.append(("--%s--\r\n" % boundary).encode())
@@ -297,7 +298,12 @@ class WhisperServer:
             r = conn.getresponse(); data = r.read(); conn.close()
             if r.status != 200: return None
             self.last_used = time.time()
-            return str(json.loads(data.decode("utf-8", "replace")).get("text", ""))
+            doc = json.loads(data.decode("utf-8", "replace"))
+            segs = [s for s in (doc.get("segments") or []) if isinstance(s, dict)]
+            lp = [float(s["avg_logprob"]) for s in segs if isinstance(s.get("avg_logprob"), (int, float))]
+            ns = [float(s["no_speech_prob"]) for s in segs if isinstance(s.get("no_speech_prob"), (int, float))]
+            return {"text": str(doc.get("text", "")), "logprob": (sum(lp) / len(lp)) if lp else None, "nospeech": max(ns) if ns else 0.0,
+                    "detected": doc.get("detected_language") or "", "detectedProb": doc.get("detected_language_probability")}
         except (OSError, ValueError, http.client.HTTPException):
             return None
 
@@ -336,6 +342,31 @@ def _loudness(data):
 
 
 MIN_LOUDNESS = 0.003
+LOW_LOGPROB = -1.0           # Whisper's average log-probability per token; clear speech is around -0.1 to -0.4, noise and wrong-language guesses fall below -1
+NO_SPEECH_PROB = 0.6
+
+
+CODES = {"english": "en", "albanian": "sq", "macedonian": "mk", "german": "de", "turkish": "tr", "french": "fr", "italian": "it", "spanish": "es", "serbian": "sr"}
+
+
+def wrong_language(code, served):
+    """The name of the language Whisper clearly heard when it is not the one the person set (forcing the wrong language gives confident-looking nonsense). '' otherwise, and never in auto mode."""
+    if code == "auto": return ""
+    heard = CODES.get(str(served.get("detected") or "").lower(), "")
+    prob = served.get("detectedProb")
+    return str(served.get("detected")).capitalize() if heard and heard != code and isinstance(prob, (int, float)) and prob >= 0.7 else ""
+
+
+def math_exp(x):
+    import math
+    return math.exp(max(-20.0, min(0.0, x)))
+
+
+def is_unsure(served):
+    """True when Whisper itself says it is not sure what it heard (so the app says so instead of guessing)."""
+    lp = served.get("logprob")
+    if lp is not None and lp < LOW_LOGPROB: return True
+    return float(served.get("nospeech") or 0.0) > NO_SPEECH_PROB and len(served.get("text", "").split()) < 4
 
 
 def whisper_transcribe(data, lang):
@@ -343,15 +374,21 @@ def whisper_transcribe(data, lang):
     if not data or len(data) > MAX_WAV_BYTES or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         return {"ok": False, "code": "bad-audio", "error": "The recording is empty, too long or not a WAV file."}
     code = (lang or "en").split("-")[0].lower()
-    if code not in WHISPER_LANGS: return {"ok": False, "code": "language", "error": "The speech add-on does not know %s." % lang}
+    if code != "auto" and code not in WHISPER_LANGS: return {"ok": False, "code": "language", "error": "The speech add-on does not know %s." % lang}
     cli, model = whisper_paths()
     if not cli: return {"ok": False, "code": "not-installed", "error": "The speech add-on is not set up yet."}
     if _loudness(data) < MIN_LOUDNESS: return {"ok": False, "code": "no-speech", "error": "I could not make out any words."}
     served = WHISPER_SERVER.transcribe(data, code)
+    if isinstance(served, str): served = {"text": served, "logprob": None, "nospeech": 0.0}        # (an older caller)
     if served is not None:
-        text = re.sub(r"\s+", " ", served).strip()
+        text = re.sub(r"\s+", " ", served["text"]).strip()
         if not text or _NOISE.match(text): return {"ok": False, "code": "no-speech", "error": "I could not make out any words."}
-        return {"ok": True, "text": text, "engine": "whisper", "lang": code}
+        lang_out = {"english": "en", "albanian": "sq", "macedonian": "mk"}.get(str(served.get("detected", "")).lower(), served.get("detected") or code)
+        info = {"engine": "whisper", "lang": lang_out, "confidence": round(math_exp(served["logprob"]), 2) if served.get("logprob") is not None else None}
+        wrong = wrong_language(code, served)
+        if wrong or is_unsure(served):
+            return {"ok": False, "code": "low-confidence", "heard": text, "error": ("That sounded like %s, but the language is set to something else. " % wrong + "Change the language (or use Auto) and say it again.") if wrong else "I did not catch that.", **info}
+        return {"ok": True, "text": text, **info}
     fd, name = tempfile.mkstemp(suffix=".wav", prefix="relay-whisper-"); os.close(fd)
     wav = pathlib.Path(name)
     try:
