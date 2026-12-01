@@ -262,7 +262,7 @@ async function collectUiSnapshot(){
 
 
 /* ------------------------------------------------------------ talk it through: speak or type, the primary AI answers (and asks questions back), and the conversation becomes a plan */
-const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[]};
+const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
 const TK_LANGS=[["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
 function tkStore(k,v){try{if(v===undefined)return localStorage.getItem("relay.talk."+k);localStorage.setItem("relay.talk."+k,v)}catch(e){return null}}
 function tkSupported(){return !!(window.SpeechRecognition||window.webkitSpeechRecognition)}
@@ -278,7 +278,7 @@ function tkLog(){
 function drawTalk(){
   const box=$("#pl-talk");if(!box)return;
   if(!TK.lang)TK.lang=tkStore("lang")||((navigator.language||"en-US").startsWith("sq")?"sq-AL":(navigator.language||"").startsWith("mk")?"mk-MK":"en-US");
-  TK.speak=tkStore("speak")==="1";TK.hands=tkStore("hands")==="1";
+  TK.speak=tkStore("speak")==="1";
   box.innerHTML=`<div id="tk-log" class="tklog" role="log" aria-live="polite" aria-label="Conversation"></div>
     <div class="row2" style="margin-top:10px;flex-wrap:nowrap">
       <button id="tk-mic" class="pri micbtn" type="button" aria-pressed="false" ${tkSupported()?"":'title="Voice input is not available in this window"'}><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg> <span>Talk</span></button>
@@ -287,48 +287,97 @@ function drawTalk(){
     <div class="row2 small" style="margin-top:8px">
       <label>Language <select id="tk-lang" aria-label="Speaking language">${TK_LANGS.map(([c,n])=>`<option value="${c}" ${c===TK.lang?"selected":""}>${esc(n)}</option>`).join("")}</select></label>
       <label><input type="checkbox" id="tk-speak" ${TK.speak?"checked":""}> Read the replies aloud</label>
-      <label><input type="checkbox" id="tk-hands" ${TK.hands?"checked":""}> Keep listening after each reply</label>
       <button id="tk-new" type="button">New conversation</button></div>
     <p id="tk-status" class="small mute" role="status" style="margin:8px 0 0"></p>
-    <p class="mute small" style="margin:4px 0 0">Your words go to the AI you choose below, the same as anything else you ask it. ${tkSupported()?"Speech is turned into text by this window's speech service, which may need an internet connection.":"Voice input is not available in this window: type, or press Windows+H to dictate into the box."}</p>
+    <p id="tk-note" class="mute small" style="margin:4px 0 0">Your words go to the AI you choose below, the same as anything else you ask it.</p>
     <div id="tk-past"></div>`;
-  tkLog();tkPast();
+  tkLog();tkPast();tkSttStatus();
   $("#tk-mic").onclick=tkListen;$("#tk-send").onclick=()=>tkSend();
   $("#tk-text").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();tkSend()}};
-  $("#tk-lang").onchange=e=>{TK.lang=e.target.value;tkStore("lang",TK.lang)};
+  $("#tk-lang").onchange=e=>{TK.lang=e.target.value;tkStore("lang",TK.lang);TK.stt=undefined;tkSttStatus()};
   $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
-  $("#tk-hands").onchange=e=>{TK.hands=e.target.checked;tkStore("hands",TK.hands?"1":"0")};
   $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
 }
-function tkStop(){TK.loop=false;if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
-function tkListen(){
+function tkStop(){TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
+function tkListenWeb(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(TK.listening){tkStop();tkSay("");return}
   if(!SR){tkSay("Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");$("#tk-text").focus();return}
   if(window.speechSynthesis)speechSynthesis.cancel();                // so it does not hear its own voice
-  TK.loop=TK.hands;
   const r=new SR();r.lang=TK.lang;r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
   let heard="";
   r.onstart=()=>{TK.listening=true;tkMic();tkSay("Listening… speak now.","mute")};
   r.onresult=e=>{let interim="";for(let i=e.resultIndex;i<e.results.length;i++){const t=e.results[i][0].transcript;if(e.results[i].isFinal)heard+=t;else interim+=t}
     const n=$("#tk-text");if(n)n.value=(heard+interim).trim()};
   r.onerror=e=>{TK.loop=false;
-    const m={"not-allowed":"The microphone is blocked. Allow it for this window, or type instead.","service-not-allowed":"This window may not use speech recognition. Type instead, or press Windows+H to dictate.","audio-capture":"No microphone was found.","network":"Speech recognition needs an internet connection here. Type instead, or press Windows+H to dictate.","no-speech":"I did not hear anything. Tap Talk and try again.","aborted":""};
+    if(e.error==="network"||e.error==="service-not-allowed")TK.webBroken=true;   // this window has no online speech service (Edge WebView2 never has): not an internet or permission problem
+    const m={"not-allowed":"The microphone is blocked. Allow it for this window, or type instead.","service-not-allowed":"This window has no speech service. Type instead, or press Windows+H to dictate.","audio-capture":"No microphone was found.","network":"This window has no online speech service (it is not your internet or a permission). Type instead, or press Windows+H to dictate.","no-speech":"I did not hear anything. Tap Talk and try again.","aborted":""};
     tkSay(m[e.error]!==undefined?m[e.error]:"Voice input stopped: "+e.error,e.error==="aborted"?"mute":"bad")};
-  r.onend=()=>{TK.listening=false;TK.rec=null;tkMic();const n=$("#tk-text"),t=n?n.value.trim():"";if(t)tkSend()};
+  r.onend=()=>{TK.listening=false;TK.rec=null;tkMic();const n=$("#tk-text"),t=n?n.value.trim():"";if(t)tkSend();else if(TK.mode==="web"&&TK.loop&&PL.kind==="talk"&&TAB==="plan")setTimeout(()=>{if(TK.mode==="web"&&TK.loop&&!TK.listening&&!TK.busy)tkListenWeb()},300)};
   TK.rec=r;try{r.start()}catch(e){tkSay("Could not start the microphone: "+e.message,"bad")}
 }
+/* ------------------------------------------------------------ live voice: the app listens to the microphone itself (Windows' own recognizer) and streams the words here as they are spoken */
+function tkClean(t){return String(t||"").replace(/\s+/g," ").trim()}
+async function tkSttStatus(){
+  const lang=TK.lang;let r=null;try{r=await get("/api/speech/status?lang="+encodeURIComponent(lang))}catch(e){}
+  if(lang!==TK.lang)return;TK.stt=r&&r.ok?r:{ready:false,languages:[]};tkEngineNote()}
+function tkEngineNote(){
+  const n=$("#tk-note");if(!n||!TK.stt)return;const st=TK.stt,l=(st.languages||[]).join(", ");
+  const base="Your words go to the AI you choose below, the same as anything else you ask it. ";
+  n.textContent=base+(st.ready?"Press Talk once and just speak: your words appear as you say them and are sent when you pause. Listening uses the speech recognizer built into Windows, offline.":
+    l?"Windows can listen in "+l+", not in this language: pick that one, or type (Windows+H also dictates into the box).":
+    tkSupported()?"Talk uses this window's speech service if it has one.":"Voice input is not available here: type, or press Windows+H to dictate into the box.")}
+async function tkListen(){
+  if(TK.listening){tkStop();tkSay("");return}
+  if(TK.stt===undefined)await tkSttStatus();
+  if(TK.stt&&TK.stt.ready)return tkLiveStart();
+  if(tkSupported()&&!TK.webBroken){TK.mode="web";TK.loop=true;return tkListenWeb()}
+  const l=((TK.stt||{}).languages||[]).join(", ");
+  tkSay(l?"Windows can listen in "+l+", not in this language. Pick that language, or type (Windows+H also dictates into the box).":"Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");
+  $("#tk-text").focus()}
+async function tkLiveStart(){
+  if(window.speechSynthesis)speechSynthesis.cancel();
+  let r;try{r=await post("/api/speech/live/start",{lang:TK.lang})}catch(e){r={ok:false,error:e.message}}
+  if(!r.ok){tkSay(r.error||"Could not start listening.","bad");return}
+  TK.mode="live";TK.live={n:0,quiet:0};TK.pending=[];TK.listening=true;tkMic();
+  tkSay("Listening… just talk. I send it when you pause.","mute");
+  clearInterval(TK.pollTimer);TK.pollTimer=setInterval(tkPoll,250)}
+async function tkPoll(){
+  if(TK.polling||!TK.live)return;
+  if(typeof TAB!=="undefined"&&TAB!=="plan"||PL.kind!=="talk"){tkStop();return}        // never leave the microphone open on another tab
+  TK.polling=true;
+  try{
+    const r=await get("/api/speech/live/events?since="+TK.live.n);TK.live.n=r.next;
+    for(const ev of r.events)tkLiveEvent(ev);
+    if(!r.running&&TK.listening&&TK.mode==="live"){tkStop();tkSay("Listening stopped. Press Talk to start again.","mute")}
+  }catch(e){}finally{TK.polling=false}}
+function tkLiveEvent(ev){
+  const box=$("#tk-text");if(!box)return;
+  if(ev.t==="error"){const m={"no-recognizer":"Windows has no speech recognizer for this language."};tkStop();
+    tkSay(m[ev.code]||("Listening failed: "+(ev.message||"unknown error")+". If it mentions the microphone, switch on Settings > Privacy & security > Microphone > Let desktop apps access your microphone."),"bad");return}
+  if(TK.speaking||Date.now()<TK.muteUntil)return;                                          // the AI is talking: do not hear it
+  if(ev.t==="hyp"){if(!TK.busy)box.value=tkClean(ev.text);return}
+  if(ev.t==="final"){
+    const t=tkClean(ev.text);if(!t)return;
+    if(TK.busy){TK.pending.push(t);box.value=tkClean(TK.pending.join(" "));return}          // said while the AI was still answering: sent next
+    box.value=t;tkSend()}}
+function tkFlushPending(){
+  if(TK.busy||!TK.pending||!TK.pending.length)return;
+  const box=$("#tk-text");if(!box)return;box.value=tkClean(TK.pending.join(" "));TK.pending=[];tkSend()}
 function tkSpeak(text,done){
   if(!TK.speak||!window.speechSynthesis){done&&done();return}
-  const u=new SpeechSynthesisUtterance(String(text).replace(/[*_`#>]/g,""));u.lang=TK.lang;u.onend=u.onerror=()=>done&&done();speechSynthesis.speak(u)}
+  const u=new SpeechSynthesisUtterance(String(text).replace(/[*_`#>]/g,""));u.lang=TK.lang;TK.speaking=true;
+  u.onend=u.onerror=()=>{TK.speaking=false;TK.muteUntil=Date.now()+700;done&&done()};speechSynthesis.speak(u)}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
   n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
   let r;try{r=await post("/api/council/talk",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){r={ok:false,error:e.message}}
   TK.busy=false;
-  if(!r.ok){tkLog();tkSay(r.error||"The AI did not answer.","bad");TK.loop=false;if(r.id)TK.id=r.id;return}
+  if(!r.ok){tkLog();tkSay(r.error||"The AI did not answer.","bad");if(r.id)TK.id=r.id;if(TK.mode==="live")tkFlushPending();return}
   TK.id=r.id;TK.msgs.push({role:"ai",text:r.reply,ai:r.ai});tkLog();tkPast();
-  const again=()=>{if(TK.loop&&TK.hands&&PL.kind==="talk"&&TAB==="plan")tkListen()};
+  const again=()=>{
+    if(TK.mode==="live")tkFlushPending();
+    else if(TK.mode==="web"&&TK.loop&&PL.kind==="talk"&&TAB==="plan"&&!TK.listening)tkListenWeb()};
   if(TK.speak&&window.speechSynthesis)tkSpeak(r.reply,again);else again();
 }
 function tkTranscript(){return "## Conversation with the owner (spoken or typed; speech is transcribed and may contain mistakes)\n\n"+TK.msgs.map(m=>(m.role==="owner"?"**Owner:** ":"**AI:** ")+m.text.replace(/\s*\n\s*/g," ")).join("\n\n")+"\n"}
@@ -350,3 +399,4 @@ async function tkPast(){
   box.innerHTML=`<details style="margin-top:10px"><summary>Earlier conversations (${r.talks.length})</summary><ul style="margin:6px 0 0;padding-left:18px">${r.talks.map(t=>`<li><button type="button" data-talk="${esc(t.id)}" style="border:0;padding:2px 0;text-align:left;background:none;text-decoration:underline;cursor:pointer;color:inherit">${esc(t.title||"Conversation")}</button> <span class="mute small">${whenText(t.updated)}, ${t.turns} lines${t.plans&&t.plans.length?", plan made":""}</span></li>`).join("")}</ul></details>`;
   box.querySelectorAll("[data-talk]").forEach(b=>b.onclick=async()=>{const c=await get("/api/council/talk?id="+encodeURIComponent(b.dataset.talk));if(!c.ok)return;tkStop();TK.id=c.id;TK.msgs=c.messages||[];tkLog();tkSay("Continuing "+(c.title||"this conversation")+".","mute")});
 }
+window.addEventListener("pagehide",()=>{try{if(TK.mode==="live")navigator.sendBeacon("/api/speech/live/stop","{}")}catch(e){}});

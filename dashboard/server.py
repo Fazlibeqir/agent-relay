@@ -7,7 +7,7 @@ It reads relay.log (phase, task, rounds, limits), relay-live-<label>.log/.start 
 relay-fallback-<tool>.count (fallback builds today), PLAYTEST_QUEUE.md (what waits for the owner), and each provider's own
 usage source when it has one (Codex writes its rate limits into its session logs).
 """
-import council, customai, digest, existing, osops, planner, subprocess, threading, argparse, importlib.util, json, os, pathlib, re, statistics, tempfile, time, glob, datetime
+import council, customai, digest, existing, osops, planner, speech, subprocess, threading, argparse, importlib.util, json, os, pathlib, re, statistics, tempfile, time, glob, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).parent
@@ -1036,6 +1036,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings":
                 ok, problems = save_settings(self.relay, keep_unmanaged_settings(self.relay, body))
                 return reply({"saved": ok, **problems}, 200 if ok else 400)
+            if path == "/api/speech/live/start":
+                r = speech.LIVE.start(str(body.get("lang", "en-US")))
+                return reply(r, 200 if r["ok"] else 400)
+            if path == "/api/speech/live/stop": return reply(speech.LIVE.stop())
             if path == "/api/settings/solo":
                 provider = body.get("provider")
                 ok, problems = set_solo(self.relay, str(provider) if provider else None)
@@ -1150,6 +1154,14 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(s)
             if p.startswith("/api/state"): return reply(build_state(self.relay, self.providers + custom_cards(self.relay)))
             if p in ("/", "/index.html"): return self._send(200, (HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if p.startswith("/api/speech/status"):
+                from urllib.parse import parse_qs, urlsplit
+                return reply(speech.status((parse_qs(urlsplit(p).query).get("lang") or [""])[0]))
+            if p.startswith("/api/speech/live/events"):
+                from urllib.parse import parse_qs, urlsplit
+                try: since = int((parse_qs(urlsplit(p).query).get("since") or ["0"])[0])
+                except ValueError: since = 0
+                return reply(speech.LIVE.poll(since))
             if p == "/api/settings": return reply(settings_state(self.relay))
             if p in ("/digest", "/digest/"):
                 if not self.relay: return self._send(200, "<p>Choose a project first.</p>", "text/html; charset=utf-8")
