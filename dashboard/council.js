@@ -263,7 +263,7 @@ async function collectUiSnapshot(){
 
 /* ------------------------------------------------------------ talk it through: speak or type, the primary AI answers (and asks questions back), and the conversation becomes a plan */
 const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,wh:null,whisperHeard:false,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
-const TK_LANGS=[["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
+const TK_LANGS=[["auto","Auto: Shqip + English (Whisper)"],["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
 function tkStore(k,v){try{if(v===undefined)return localStorage.getItem("relay.talk."+k);localStorage.setItem("relay.talk."+k,v)}catch(e){return null}}
 function tkSupported(){return !!(window.SpeechRecognition||window.webkitSpeechRecognition)}
 function tkSay(text,cls){const n=$("#tk-status");if(n){n.className="small "+(cls||"mute");n.textContent=text}}
@@ -301,7 +301,7 @@ function drawTalk(){
   $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
   $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
 }
-function tkStop(){TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.wh){TK.wh.stop();TK.wh=null}if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
+function tkStop(){tkPttCancel();TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.wh){TK.wh.stop();TK.wh=null}if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
 function tkListenWeb(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(TK.listening){tkStop();tkSay("");return}
@@ -334,6 +334,13 @@ function tkWavBytes(samples,rate){                      // 16 bit mono PCM in a 
   v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
   for(let i=0;i<n;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true)}
   return new Uint8Array(buf)}
+function tkSplitSentences(t){                           // the reply is spoken sentence by sentence: the first sentence starts at once and the voice can be cut between sentences
+  const parts=String(t).replace(/\s+/g," ").trim().match(/[^.!?\u2026]+[.!?\u2026]*(\s|$)/g)||[String(t)];return parts.map(x=>x.trim()).filter(Boolean)}
+function tkReplyLang(text,fallback){                    // the language of the reply, so the voice matches it
+  if(/[\u0400-\u04FF]/.test(text))return"mk";
+  if(/[\u00eb\u00e7\u00cb\u00c7]|\b(\u00ebsht\u00eb|dhe|nuk|p\u00ebr|nj\u00eb|q\u00eb|jam|mir\u00eb|faleminderit)\b/i.test(text))return"sq";
+  return !fallback||fallback==="auto"?"en":String(fallback).split("-")[0].toLowerCase()}
+function tkPickVoice(voices,code){return(voices||[]).find(v=>String(v.lang).toLowerCase().startsWith(code))||null}
 function tkVadNew(floor){                               // floor: the room's noise level from earlier, so the next sentence needs no new calibration
   return floor?{total:0.4,noise:[],floor,started:false,quiet:0,speech:0}:{total:0,noise:[],floor:0.015,started:false,quiet:0,speech:0}}
 function tkVadStep(st,rms,seconds){                      // returns "wait", "end" (spoke, then paused), "nospeech" or "max"
@@ -351,7 +358,8 @@ async function tkSttStatus(){
 function tkEngineNote(){
   const n=$("#tk-note");if(!n||!TK.stt)return;const st=TK.stt,l=(st.languages||[]).join(", ");
   const base="Your words go to the AI you choose below, the same as anything else you ask it. ";
-  n.textContent=base+(st.ready&&st.engine==="whisper"?"Press Talk once and just speak: each sentence is sent when you pause (a second or two to understand it). Listening uses Whisper, which runs on this computer.":
+  const tip=st.whisper&&st.whisper.installed?" Tip: hold Space (with the cursor outside the text box) to talk and let go to send; your words show while you hold it, and the AI's voice stops when you press. ":"";
+  n.textContent=base+tip+(st.ready&&st.engine==="whisper"?"Press Talk once and just speak: each sentence is sent when you pause (a second or two to understand it). Listening uses Whisper, which runs on this computer.":
     st.ready?"Press Talk once and just speak: your words appear as you say them and are sent when you pause. Listening uses the speech recognizer built into Windows, offline.":
     st.whisperCanServe&&st.whisper&&!st.whisper.installed?"Windows cannot understand this language. Press Talk to set up Whisper (about "+Math.round(st.whisper.downloadBytes/1048576)+" MB, once), which runs on this computer.":
     l?"Windows can listen in "+l+", not in this language: pick that one, or type (Windows+H also dictates into the box).":
@@ -447,11 +455,19 @@ async function tkWhisperStart(){
 function tkFlushPending(){
   if(TK.busy||!TK.pending||!TK.pending.length)return;
   const box=$("#tk-text");if(!box)return;box.value=tkClean(TK.pending.join(" "));TK.pending=[];tkSend()}
+function tkStopSpeaking(){TK.speaking=false;if(window.speechSynthesis)speechSynthesis.cancel()}
 function tkSpeak(text,done){
   if(!TK.speak||!window.speechSynthesis){done&&done();return}
-  const u=new SpeechSynthesisUtterance(String(text).replace(/[*_`#>]/g,""));u.lang=TK.lang;TK.speaking=true;
-  if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{});     // the recognizer would hear the voice: the server drops what it makes of it
-  u.onend=u.onerror=()=>{TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});done&&done()};speechSynthesis.speak(u)}
+  const code=tkReplyLang(text,TK.lang),voice=tkPickVoice(speechSynthesis.getVoices(),code);
+  if(!voice){
+    if(!TK.noVoiceTold)tkSay("No "+({sq:"Albanian",mk:"Macedonian"}[code]||code)+" voice is installed in Windows, so this reply is not read aloud. Add one in Settings > Time & language > Speech, or read the text.","warn");
+    TK.noVoiceTold=true;done&&done();return}
+  const parts=tkSplitSentences(String(text).replace(/[*_`#>]/g,""));let i=0,ended=false;
+  TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{});
+  const finish=()=>{if(ended)return;ended=true;TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});done&&done()};
+  const next=()=>{if(!TK.speaking||i>=parts.length){finish();return}
+    const u=new SpeechSynthesisUtterance(parts[i++]);u.voice=voice;u.lang=voice.lang;u.rate=0.95;u.onend=next;u.onerror=finish;speechSynthesis.speak(u)};
+  next()}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
   n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
@@ -484,3 +500,53 @@ async function tkPast(){
   box.querySelectorAll("[data-talk]").forEach(b=>b.onclick=async()=>{const c=await get("/api/council/talk?id="+encodeURIComponent(b.dataset.talk));if(!c.ok)return;tkStop();TK.id=c.id;TK.msgs=c.messages||[];tkLog();tkSay("Continuing "+(c.title||"this conversation")+".","mute")});
 }
 window.addEventListener("pagehide",()=>{try{if(TK.mode==="live")navigator.sendBeacon("/api/speech/live/stop","{}")}catch(e){}});
+
+/* ------------------------------------------------------------ hold Space to talk: live text while held, the accurate pass on release, the AI's voice stops the moment you press */
+const PTT={on:false,starting:false,ctx:null,stream:null,proc:null,src:null,chunks:[],timer:null,inflight:false,seq:0,t0:0};
+function tkPttActive(){return typeof TAB!=="undefined"&&TAB==="plan"&&typeof PL!=="undefined"&&PL.kind==="talk"&&!!$("#tk-text")}
+function tkPttWav(){
+  const total=PTT.chunks.reduce((a,c)=>a+c.length,0),all=new Float32Array(total);let o=0;for(const c of PTT.chunks){all.set(c,o);o+=c.length}
+  const rate=PTT.ctx?PTT.ctx.sampleRate:16000;return{wav:tkWavBytes(tkDownsample(all,rate,16000),Math.min(16000,rate)),seconds:total/rate}}
+async function tkPttAsk(wav){
+  const res=await fetch("/api/speech/transcribe?lang="+encodeURIComponent(TK.lang),{method:"POST",headers:{"Content-Type":"audio/wav"},body:wav});return res.json()}
+function tkPttRelease(){                                   // stop the microphone and the timers (not the transcription already asked for)
+  clearInterval(PTT.timer);PTT.timer=null;
+  try{if(PTT.proc){PTT.proc.onaudioprocess=null;PTT.proc.disconnect()}if(PTT.src)PTT.src.disconnect();if(PTT.stream)PTT.stream.getTracks().forEach(t=>t.stop());if(PTT.ctx)PTT.ctx.close()}catch(e){}
+  PTT.proc=PTT.src=PTT.stream=PTT.ctx=null;TK.listening=false;tkMic()}
+function tkPttCancel(){PTT.on=false;PTT.starting=false;PTT.chunks=[];PTT.seq++;tkPttRelease()}
+async function tkPttDown(){
+  if(PTT.on||PTT.starting||TK.listening||TK.busy)return;
+  tkStopSpeaking();                                        // interrupts the AI's voice at once
+  if(TK.stt===undefined)await tkSttStatus();
+  const st=TK.stt||{};
+  if(!(st.whisper&&st.whisper.installed&&st.whisperCanServe)){tkSay("Hold Space needs the speech add-on (Whisper). Press Talk once to set it up.","bad");return}
+  PTT.starting=true;
+  let stream;try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){PTT.starting=false;tkSay(tkMicError(e),"bad");return}
+  if(!PTT.starting){stream.getTracks().forEach(t=>t.stop());return}              // Space was released while the microphone was starting
+  PTT.starting=false;PTT.on=true;PTT.chunks=[];PTT.t0=Date.now();const mySeq=++PTT.seq;
+  const AC=window.AudioContext||window.webkitAudioContext,ctx=new AC(),src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();mute.gain.value=0;
+  Object.assign(PTT,{ctx,stream,src,proc});
+  proc.onaudioprocess=e=>{if(PTT.on)PTT.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)))};
+  src.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+  TK.listening=true;tkMic();tkSay("Hold Space and speak… let go to send.","mute");
+  PTT.timer=setInterval(async()=>{                                                  // live text: the sentence so far, again and again while Space is held
+    if(!PTT.on||PTT.inflight||mySeq!==PTT.seq)return;const w=tkPttWav();if(w.seconds<0.8)return;
+    PTT.inflight=true;let r;try{r=await tkPttAsk(w.wav)}catch(e){r=null}PTT.inflight=false;
+    if(r&&PTT.on&&mySeq===PTT.seq&&(r.text||r.heard)){const box=$("#tk-text");if(box)box.value=tkClean(r.text||r.heard)+" …"}},1500)}
+async function tkPttUp(){
+  if(PTT.starting){PTT.starting=false;return}
+  if(!PTT.on)return;PTT.on=false;const w=tkPttWav(),mySeq=++PTT.seq;tkPttRelease();
+  const box=$("#tk-text");
+  if(w.seconds<0.4){if(box)box.value="";tkSay("Hold Space a little longer while you speak.","mute");return}
+  tkSay("Understanding…","mute");
+  let r;try{r=await tkPttAsk(w.wav)}catch(e){r={ok:false,error:e.message}}
+  if(mySeq!==PTT.seq)return;
+  if(r.ok){if(box)box.value=r.text;tkSay("");tkSend();return}
+  if(r.code==="low-confidence"){if(box)box.value=r.heard||"";tkSay((r.error||"I did not catch that.")+(r.heard?" I heard: \u201c"+r.heard+"\u201d.":"")+" Hold Space to try again, or fix the text and press Send.","warn");return}
+  if(box)box.value="";tkSay(r.error||"I could not understand that.",r.code==="no-speech"?"mute":"bad")}
+document.addEventListener("keydown",e=>{
+  if(e.code!=="Space"||!tkPttActive())return;const t=e.target;
+  if(t&&(/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName)||t.isContentEditable))return;         // Space still types and presses buttons as usual
+  e.preventDefault();if(!e.repeat)tkPttDown()});
+document.addEventListener("keyup",e=>{if(e.code==="Space"&&(PTT.on||PTT.starting)){e.preventDefault();tkPttUp()}});
+window.addEventListener("blur",()=>{if(PTT.on)tkPttUp()});
