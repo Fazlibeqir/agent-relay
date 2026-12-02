@@ -16,6 +16,10 @@ import time
 import uuid
 from functools import wraps
 
+# This script imports relay-settings.py; Python would otherwise write __pycache__/ into the project,
+# which code_fingerprint() would see as a code change and the task checkpoint would stop matching.
+sys.dont_write_bytecode = True
+
 PROVIDERS = ("claude", "codex", "copilot", "opencode")
 DEFAULT_CAPABILITIES = {p: ["repository", "shell"] for p in PROVIDERS}
 DEFAULT_LIMITS = {"callsPerTask": 24, "callsPerProviderDay": 100, "failuresPerTask": 3,
@@ -447,6 +451,9 @@ class Runtime:
         files = []
         for name in git(self.root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
             if not name or re.match(r"(?:CURRENT_TASK\.md$|REVIEW\.md$|PLAYTEST_QUEUE\.md$|\.relay/|tasks/)", name):
+                continue
+            # Python bytecode is a cache, not code: ignore it wherever it appears.
+            if re.search(r"(?:^|/)__pycache__/|\.py[co]$", name):
                 continue
             if name.startswith(("relay-", "relay.")) and not for_build:
                 continue
