@@ -12,6 +12,8 @@ judgement covers what the files cannot say (two tasks that edit the same code).
 """
 import importlib.util, json, pathlib, re, sys
 
+sys.dont_write_bytecode = True  # importing relay-pick.py must not leave __pycache__/ in the project
+
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("relay_pick", HERE / "relay-pick.py")
 pick = importlib.util.module_from_spec(spec)

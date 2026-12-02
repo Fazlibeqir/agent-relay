@@ -313,6 +313,27 @@ class RuntimeTests(unittest.TestCase):
         (self.root / "new_code.py").write_text("not tested")
         self.assertFalse(self.runtime.evidence_valid(self.runtime.state(), "run-tests"))
 
+    def test_python_bytecode_does_not_invalidate_evidence(self):
+        self.reviewed()
+        for name in ("__pycache__/relay-settings.cpython-312.pyc", "pkg/__pycache__/mod.cpython-312.pyc", "stray.pyc"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"cache")
+        self.assertTrue(self.runtime.evidence_valid(self.runtime.state(), "run-tests"))
+        self.assertEqual(module.Runtime(self.root).resume("run-tests"), "reviewing")
+
+    def test_relay_scripts_do_not_write_bytecode_into_the_project(self):
+        for name in ("relay-runtime.py", "relay-settings.py", "relay-parallel.py", "relay-pick.py"):
+            shutil.copy(ROOT / "template" / name, self.root / name)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+        script = ("import importlib.util; s = importlib.util.spec_from_file_location('rt', 'relay-runtime.py'); "
+                  "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); m.Runtime('.').solo()")
+        subprocess.run([sys.executable, "-c", script], cwd=self.root, env=env, check=True)
+        subprocess.run([sys.executable, "relay-parallel.py", "count", "."], cwd=self.root, env=env, capture_output=True)
+        cached = sorted(p.name for p in self.root.glob("__pycache__/*.pyc"))
+        self.assertNotIn("relay-settings", " ".join(cached))
+        self.assertNotIn("relay-pick", " ".join(cached))
+
     def test_mutated_or_missing_test_log_is_rejected(self):
         self.reviewed()
         log = self.root / self.runtime.state()["evidence"]["log"]
