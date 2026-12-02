@@ -12,7 +12,7 @@ S_DISPATCHER_PROVIDER=claude; S_DISPATCHER_MODEL=claude-sonnet-5-5; S_DISPATCHER
 S_BUILDER_PROVIDER=codex; S_BUILDER_MODEL=auto; S_BUILDER_EFFORT=auto
 S_REVIEWER_PROVIDER=claude; S_REVIEWER_MODEL=claude-sonnet-5-5; S_REVIEWER_EFFORT=high
 S_SOLO=0
-S_CLEANER_PROVIDER=none; S_FALLBACKS="copilot opencode"; S_FALLBACK_MAX=10
+S_CLEANER_PROVIDER=none; S_FALLBACKS="copilot opencode"; S_FALLBACK_MAX=10; S_NEAR_LIMIT=0.9
 S_DISPATCHER_FALLBACKS="codex copilot opencode"; S_REVIEWER_FALLBACKS="copilot opencode codex"
 S_MODE=serial; S_PARALLEL_WORKERS="codex copilot opencode"
 S_COPILOT_MODEL=auto; S_OPENCODE_MODEL=opencode/deepseek-v4.1-flash-free; S_ADVISOR=claude-opus-5-5; S_IDLE_CHORES="backend digest"
@@ -85,8 +85,10 @@ run() {  # run <label> <prompt> <command...> — the prompt goes in on stdin; re
     fi
     date +%s > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
     roles_snapshot
+    local t0; t0=$(date +%s)
     printf '%s\n' "$prompt" | timeout --kill-after=60 "${AGENT_TIMEOUT:-$S_AGENT_TIMEOUT}" "$@" > "$live" 2>&1; rc=${PIPESTATUS[1]}
     roles_guard
+    usage_record "$label" "$t0" "$live"
     echo 0 > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
     if [ "$label" = claude ]; then out=$(python relay-claude-result.py < "$live"); else out=$(cat "$live"); fi
     printf '%s\n' "===== $label  $(date '+%F %T')  rc=$rc =====" "$out" >> "$LOG"
@@ -160,7 +162,9 @@ tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
   fi
   deny='"*":"allow"'; for g in "${GIT_DENY[@]}"; do deny="$deny,\"git $g*\":\"deny\""; done
   date +%s > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$tool.start"
+  local t0; t0=$(date +%s)
   printf '%s\n' "$prompt" | OPENCODE_CONFIG_CONTENT="{\"permission\":{\"bash\":{$deny}}}" timeout --kill-after=60 "$AGENT_TIMEOUT" "${cmd[@]}" > "$live" 2>&1; rc=${PIPESTATUS[1]}
+  usage_record "$tool" "$t0" "$live"
   echo 0 > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$tool.start"
   if [ "$tool" = claude ]; then out=$(python relay-claude-result.py < "$live"); else out=$(cat "$live"); fi
   printf '%s\n' "===== $tool  $(date '+%F %T')  rc=$rc =====" "$out" >> "$LOG"
@@ -187,9 +191,26 @@ provider_ready() {
   [ "$until" -le "$(date +%s)" ]
 }
 
+# Moving on BEFORE a tool runs out (nearLimit, relay-usage.py): what Claude and Codex themselves report about their usage windows is kept after every call.
+usage_record() {  # usage_record <tool> <start epoch> <log file>: never fails the call
+  [ -f relay-usage.py ] || return 0
+  case "$1" in
+    claude) python relay-usage.py record claude < "$3" >/dev/null 2>&1;;
+    codex) python relay-usage.py record codex --since "${2:-0}" >/dev/null 2>&1;;
+  esac
+  return 0
+}
+NEAR_WHY=""
+provider_near() {  # 0 when the tool reported usage at or above nearLimit in a window that has not reset yet; NEAR_WHY says which
+  NEAR_WHY=""
+  [ -f relay-usage.py ] || return 1
+  NEAR_WHY=$(RELAY_NEAR_LIMIT="${NEAR_LIMIT:-$S_NEAR_LIMIT}" python relay-usage.py near "$1" 2>/dev/null | tr -d '\r') || { NEAR_WHY=""; return 1; }
+  [ -n "$NEAR_WHY" ]
+}
 
-fallback_build() {  # fallback_build <prompt> — 0 when some fallback ran the build (the caller then skips the sleep), 1 when none could
-  local prompt=$1 tool cnt_file day n chain max rc
+
+fallback_build() {  # fallback_build <prompt> [reason] — 0 when some fallback ran the build (the caller then skips the sleep), 1 when none could
+  local prompt=$1 why=${2:-is out of usage} tool cnt_file day n chain max rc
   chain="${FALLBACKS-$S_FALLBACKS}"; max="${FALLBACK_MAX_PER_DAY:-$S_FALLBACK_MAX}"
   for tool in $chain; do
     [ "$tool" = "$S_BUILDER_PROVIDER" ] && continue
@@ -197,7 +218,7 @@ fallback_build() {  # fallback_build <prompt> — 0 when some fallback ran the b
     cnt_file="relay-fallback-$tool.count"; day=$(date +%F); n=0
     [ -f "$cnt_file" ] && [ "$(head -n 1 "$cnt_file")" = "$day" ] && n=$(sed -n 2p "$cnt_file")
     if [ "${n:-0}" -ge "$max" ]; then log "fallback $tool skipped: $n builds today (max $max)"; continue; fi
-    log "$S_BUILDER_PROVIDER is out of usage — fallback builder: $tool, build $((n+1)) of $max today"
+    log "$S_BUILDER_PROVIDER $why — fallback builder: $tool, build $((n+1)) of $max today"
     tool_run "$tool" "$prompt" auto; rc=$?
     if [ "$rc" -eq 1 ]; then log "fallback $tool skipped: not installed"; continue; fi
     if [ "$rc" -eq 4 ]; then log "fallback $tool skipped: routing policy"; continue; fi
@@ -213,6 +234,11 @@ builder_run() {  # builder_run <prompt> — the builder role (settings), then th
   local rc
   cfg_load; ROLE_NOW=builder
   : > relay-builder.identity
+  if provider_near "$S_BUILDER_PROVIDER"; then
+    log "builder: $NEAR_WHY — the fallback builders go first"
+    if fallback_build "$1" "is near its usage limit"; then ROLE_NOW=""; return 0; fi
+    log "builder: no fallback builder could take it; $S_BUILDER_PROVIDER builds"      # identities of a fallback that already touched the tree stay recorded: it must not review its own work
+  fi
   if [ "$S_BUILDER_PROVIDER" = codex ]; then codex_run "$1"; rc=$?; ROLE_NOW=""; return "$rc"; fi
   while true; do
     tool_run "$S_BUILDER_PROVIDER" "$1" "$S_BUILDER_MODEL" "$S_BUILDER_EFFORT"; rc=$?
@@ -275,7 +301,12 @@ claude_run() {  # public entry point retained for existing project scripts
     wait_for_limit=0
     seen=" "
     eligible_count=0
+    local order="" late=""        # an AI near its usage limit goes last: it is used only when the others cannot take the call
     for tool in $primary $chain; do
+      [[ " $order $late " != *" $tool "* ]] || continue
+      if provider_near "$tool"; then late="$late $tool"; log "$role: $NEAR_WHY — the other AIs go first"; else order="$order $tool"; fi
+    done
+    for tool in $order $late; do
       [[ "$seen" != *" $tool "* ]] || continue
       seen="$seen$tool "
       chosen=$model

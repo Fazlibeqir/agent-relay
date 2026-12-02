@@ -195,11 +195,60 @@ verify_round() {
     if [ "$test_rc" -eq 0 ]; then suite="PASS"; else suite="FAIL (exit $test_rc)"; fi
   else suite="not run (no test command in relay.project.json)"; : > "$TEST_LOG"; fi
   if [ "${test_rc:-1}" -ne 0 ]; then
-    relay_runtime event blocked "Tests did not pass for $task; evidence cannot close automatic gates"
+    [ "${VERIFY_QUIET:-0}" = 1 ] || relay_runtime event blocked "Tests did not pass for $task; evidence cannot close automatic gates"
     log "tests did not pass; task retained for a fix, without accepting a review"
     return 1
   fi
   relay_runtime checkpoint reviewing "$task" "$TEST_CMD" 0 || return 1
+}
+
+# repair_failed_round: the tests failed after the builder's commits. Instead of stopping, the builder (whichever AI is available, through the usual
+# fallbacks) is shown the failing lines and fixes them, and the tests run again. At most MAX_REPAIRS attempts (default 2); 0 turns it off.
+# 0 = the tests pass now. Sets: after (the new HEAD, so the review sees the fix too).
+MAX_REPAIRS="${MAX_REPAIRS:-2}"
+REPAIR_WHY=""      # why a repair ended without green tests: the caller puts it in the blocked event
+repair_failed_round() {
+  local attempt=0 max="$MAX_REPAIRS" fix_before fix_after excerpt held
+  REPAIR_WHY=""; VERIFY_QUIET=1      # no blocked event while a later attempt may still fix it; the caller resets it
+  while [ "$attempt" -lt "$max" ]; do
+    attempt=$((attempt + 1))
+    excerpt=$(grep -a -i -E 'fail|error|assert|traceback|exception' "$TEST_LOG" | tail -n 40 | cut -c1-220)
+    [ -n "$excerpt" ] || excerpt=$(tail -n 25 "$TEST_LOG" | cut -c1-220)
+    log "round $round — the tests failed; the builder is fixing them (attempt $attempt of $max)"
+    relay_runtime event activity "Tests failed for $task: the builder is fixing them (attempt $attempt of $max)" >/dev/null 2>&1 || true
+    fix_before=$(git rev-parse HEAD); rm -f "$COMMIT_FILE"; LAST_OUT=""
+    relay_runtime checkpoint building "$task" "$TEST_CMD" || { REPAIR_WHY="the relay could not record the repair"; return 1; }
+    builder_run "$(role_text builder "$BUILD_ROLE_DEFAULT")
+THE TESTS FAILED. Fix them. Task: $task (see $TASK_FILE).
+The relay ran the project's test command ($TEST_CMD) on HEAD $(git rev-parse --short HEAD) after the commits $before..$after and it failed. The failing lines:
+$excerpt
+The full output is in $TEST_LOG: read only the failing part. The cause may be in this task's changes or in an older change; find it and fix it in the code.
+Rules: do not delete, skip, loosen or special-case a test to make it pass (if the TEST itself is wrong, fix it and say why in your final message);
+do not add features or refactor; keep the change small. Run the failing test yourself first, then the project's single test command.
+If the failure is the environment and not the code (a missing tool, a port in use, no network), do NOT commit: start your final message with 'ENVIRONMENT: <why>'.
+COMMITTING: do NOT run git add or git commit. Write the file $COMMIT_FILE in the repo root: line 1 the subject starting with the task id, then a line 'FILES:' and one repo-relative path per line.
+$HOUSE_RULES" || { REPAIR_WHY="the builder could not run"; return 1; }
+    builder_said=$(tail -n 40 <<<"$LAST_OUT")       # the reviewer reads the fix's own explanation, not the stale build message
+    apply_builder_commit
+    # a fix that is only in the working tree (held for approval, or no commit file) must not carry a green run into the review
+    held=$(git status --porcelain --untracked-files=no | grep -vE "relay|CURRENT_TASK|REVIEW.md|PLAYTEST_QUEUE|\.relay" | head -n 5)
+    if [ -n "$held" ]; then
+      REPAIR_WHY="the fix is not committed yet (it may be waiting for your approval): $(tr '\n' ' ' <<<"$held" | cut -c1-160)"
+      log "round $round — $REPAIR_WHY"; return 1
+    fi
+    fix_after=$(git rev-parse HEAD)
+    if [ "$fix_after" = "$fix_before" ]; then
+      log "round $round — the builder changed nothing (attempt $attempt): $(tail -n 3 <<<"$LAST_OUT" | tr '\n' ' ' | cut -c1-200)"
+      if grep -qa '^ENVIRONMENT:' <<<"$LAST_OUT"; then REPAIR_WHY="the builder reported an environment problem, not a code problem: $(grep -a -m1 '^ENVIRONMENT:' <<<"$LAST_OUT" | cut -c1-160)"; return 1; fi
+    else
+      after=$fix_after
+      log "round $round — fix saved: $(git log -1 --format='%h %s')"
+    fi
+    relay_runtime checkpoint testing "$task" "$TEST_CMD" || { REPAIR_WHY="the relay could not record the test run"; return 1; }
+    if verify_round; then log "round $round — the tests pass after the fix (attempt $attempt)"; return 0; fi
+  done
+  REPAIR_WHY="the tests still fail after $attempt automatic fix attempt(s)"
+  return 1
 }
 
 # review_round: the reviewer judges the round ($before..$after) and updates the task file; 0 when the review was accepted. Uses: round, task, task_path, before, after, suite, builder_said.
@@ -359,7 +408,14 @@ $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocke
     *) after=$(git rev-parse HEAD);;
   esac
 
-  if [ "$RESUME_PHASE" != reviewing ]; then verify_round || exit 1; else suite=PASS; fi
+  if [ "$RESUME_PHASE" != reviewing ]; then
+    if [ "$MAX_REPAIRS" -gt 0 ]; then VERIFY_QUIET=1; else VERIFY_QUIET=0; fi
+    if ! verify_round; then
+      if [ "$MAX_REPAIRS" -le 0 ]; then exit 1; fi
+      repair_failed_round || { relay_runtime event blocked "Tests failed for $task and could not be fixed automatically: ${REPAIR_WHY:-no reason given}. The test log and task were retained."; exit 1; }
+    fi
+    VERIFY_QUIET=0
+  else suite=PASS; fi
   RESUME_PHASE=idle
   review_round || exit 1
 
