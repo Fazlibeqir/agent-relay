@@ -278,6 +278,7 @@ function openDecision(action) {
   $("decision-error").hidden = true;
   $("decision-latest").hidden = true;
   $("decision-submit").textContent = action.submit;
+  $("decision-submit").disabled = false;
   decision.showModal();
   (action.needsNote ? note : $("decision-cancel")).focus();
 }
