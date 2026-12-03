@@ -212,8 +212,12 @@ repair_failed_round() {
   REPAIR_WHY=""; VERIFY_QUIET=1      # no blocked event while a later attempt may still fix it; the caller resets it
   while [ "$attempt" -lt "$max" ]; do
     attempt=$((attempt + 1))
-    excerpt=$(grep -a -i -E 'fail|error|assert|traceback|exception' "$TEST_LOG" | tail -n 40 | cut -c1-220)
-    [ -n "$excerpt" ] || excerpt=$(tail -n 25 "$TEST_LOG" | cut -c1-220)
+    # Most test runners stop at their FIRST failing check, so the end of the log is where it failed. Lines that merely look like failures come second:
+    # passing tests can print "FAIL" too (a regression test of a failure path), and matching alone can hide the real problem.
+    excerpt="Where the run stopped (the last lines of the log):
+$(tail -n 15 "$TEST_LOG" | cut -c1-220)
+Other lines that look like failures (some may come from checks that passed):
+$(grep -a -i -E 'fail|error|assert|traceback|exception' "$TEST_LOG" | tail -n 15 | cut -c1-220)"
     log "round $round — the tests failed; the builder is fixing them (attempt $attempt of $max)"
     relay_runtime event activity "Tests failed for $task: the builder is fixing them (attempt $attempt of $max)" >/dev/null 2>&1 || true
     fix_before=$(git rev-parse HEAD); rm -f "$COMMIT_FILE"; LAST_OUT=""
