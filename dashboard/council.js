@@ -13,7 +13,7 @@ async function drawPlanTab(){
   const aiName=id=>({claude:"Claude",codex:"Codex",copilot:"GitHub Copilot",opencode:"OpenCode"}[id]||id);
   const calls=planCalls(f.reviewers.length,f.rounds);
   box.innerHTML=`
-  <p class="mute" style="margin:0 0 12px">One AI writes the plan, the others read it and say what is missing, what could be better and what cannot be done yet. It repeats until they agree or the round limit is reached. <b>${ux?"Nothing in your project is changed.":"Nothing in your project is changed until you press Save."}</b></p>
+  <p class="mute" style="margin:0 0 12px">One AI writes the plan, the others read it and say what is missing, what could be better and what cannot be done yet. It repeats until they agree or the round limit is reached. <b>${ux?"Use Add to Tasks to queue findings from a finished review.":"Use Save to keep the draft or Add to Tasks to queue its work."}</b></p>
   <div class="card">
     <div role="group" aria-label="What to do" class="row2" style="margin-bottom:10px">
       <button class="${ux||talk?"":"pri"}" data-pk="plan" aria-pressed="${!ux&&!talk}">Plan a project</button>
@@ -112,7 +112,7 @@ function drawRun(){
     ${r.draft&&r.draft.state==="writing"?'<p class="mute small">The first draft is being written…</p>':""}
     ${rounds}
     <div class="row2" style="margin:10px 0">
-      ${running?'<button id="pl-stop">Stop</button>':`<button id="pl-more" ${r.final?"":"disabled"}>One more round</button>${ux?"":'<button id="pl-save" '+(r.final?"":"disabled")+'>Save into the project as PLAN-REVIEW.md</button>'}<button id="pl-copy" ${PL.docText?"":"disabled"}>Copy this document</button>`}
+      ${running?'<button id="pl-stop">Stop</button>':`<button id="pl-more" ${r.final?"":"disabled"}>One more round</button>${ux?"":'<button id="pl-save" '+(r.final?"":"disabled")+'>Save into the project as PLAN-REVIEW.md</button>'}${r.final&&["done","stopped"].includes(r.state)?'<button id="pl-tasks">Add to Tasks</button>':""}<button id="pl-copy" ${PL.docText?"":"disabled"}>Copy this document</button>`}
       <span id="pl-act" class="small" role="status"></span></div>
     ${docs.length?`<div class="row2" role="group" aria-label="Documents" style="margin-bottom:6px">${r.final?`<button data-doc="${esc(r.final)}" class="${PL.doc===r.final?"pri":""}">${ux?"Final findings":"Final plan"}</button>`:""}${docs.filter(d=>d!==r.final).map(d=>`<button data-doc="${esc(d)}" class="${PL.doc===d?"pri":""}">${esc(docLabel(d))}</button>`).join("")}</div>
       <pre class="doc" tabindex="0" aria-label="Document">${esc(PL.docText||"Pick a document above.")}</pre>`:""}
@@ -122,7 +122,45 @@ function drawRun(){
   const st=$("#pl-stop");if(st)st.onclick=async()=>{await post("/api/council/stop",{run:r.id});await refreshRun()};
   const mo=$("#pl-more");if(mo)mo.onclick=async()=>{const a=await post("/api/council/extend",{run:r.id});if(!a.ok){$("#pl-act").className="small bad";$("#pl-act").textContent=a.error;return}PL.doc=null;await refreshRun();pollRun()};
   const sv=$("#pl-save");if(sv)sv.onclick=async()=>{const a=await post("/api/council/save",{run:r.id});$("#pl-act").className="small "+(a.ok?"ok":"bad");$("#pl-act").textContent=a.ok?"Saved as "+a.path+" in your project. It is not committed.":a.error};
+  const add=$("#pl-tasks");
+  if(add)add.onclick=()=>addPlanTasks(r.id,add);
   const cp=$("#pl-copy");if(cp)cp.onclick=async()=>{try{await navigator.clipboard.writeText(PL.docText);$("#pl-act").className="small ok";$("#pl-act").textContent="Copied."}catch(e){$("#pl-act").className="small bad";$("#pl-act").textContent="Could not copy: select the text and copy it."}};
+}
+async function addPlanTasks(run,button){
+  const status=$("#pl-act");
+  button.disabled=true;
+  status.textContent="Reading the draft…";
+  try{
+    const preview=await post("/api/council/tasks",{run});
+    if(!preview.ok)throw Error(preview.error);
+    let destination="";
+    if(!preview.localBoard){
+      const folder=await post("/api/pick-folder",{title:"Choose the Agent Relay project for these tasks"});
+      if(!folder.ok)throw Error(folder.error);
+      if(!folder.path){status.textContent="";return}
+      destination=folder.path;
+    }
+    const names=preview.entries.slice(0,5).map(item=>item.title).join("\n");
+    const more=preview.entries.length-5;
+    const heading=preview.entries.length===1?"Add 1 task?":`Add ${preview.entries.length} tasks?`;
+    const target=destination?destination.split(/[\\/]/).filter(Boolean).at(-1):"this project";
+    if(!await RelayDialog.ask({heading,detail:`Save to ${target}.\n\n${names}${more>0?`\n… and ${more} more`:""}`,action:"Add tasks",trigger:button})){
+      status.textContent="";return;
+    }
+    const result=await post("/api/council/tasks",{run,destination,revision:preview.revision});
+    const added=result.added||[];
+    const existing=result.existing||[];
+    status.textContent=[
+      added.length?`Added ${added.join(", ")} to ${result.board}.`:"",
+      existing.length?`Already in Tasks: ${existing.join(", ")}.`:"",
+      result.error||"",
+      result.warnings?.[0]||""
+    ].filter(Boolean).join(" ");
+    status.className="small "+(result.ok?"ok":"bad");
+  }catch(error){
+    status.className="small bad";
+    status.textContent=error.message||"Could not add tasks.";
+  }finally{button.disabled=false}
 }
 async function loadPast(){
   const box=$("#pl-past");if(!box)return;let r;try{r=await get("/api/council/runs")}catch(e){return}
