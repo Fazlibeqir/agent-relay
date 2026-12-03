@@ -7,7 +7,7 @@ The AIs get no shell: planner._provider_cmd gives them file tools only, and thei
 
 The flow per round:  draft (round 1) or revise (later rounds)  ->  every reviewer, in parallel  ->  stop when all approve, else revise and repeat.
 A reviewer that fails, hits a usage limit or writes nothing is recorded as skipped; it never fails the run."""
-import json, os, pathlib, re, shutil, subprocess, threading, time, uuid
+import hashlib, json, os, pathlib, re, shutil, subprocess, threading, time, uuid
 
 import appapi, planner
 
@@ -594,6 +594,77 @@ def save_to_project(relay, rid):
     if dest.exists(): return {"ok": False, "error": "PLAN-REVIEW.md already exists in the project: move or rename it first."}
     dest.write_text(text, encoding="utf-8")
     return {"ok": True, "path": "PLAN-REVIEW.md"}
+
+
+PLAN_IMPORT_LOCK = threading.Lock()
+MILESTONE = re.compile(r"^\s*(?:#{3,5}\s+|[-*]\s+)?(?:\*\*)?(M\d+(?:\.\d+)?[a-z]?)[.:]\s*(.+)$", re.I)
+
+
+def plan_task_entries(text, kind, goal):
+    entries = {}
+    if kind == "ux":
+        for line in text.splitlines():
+            cells = [part.strip() for part in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+            if not line.lstrip().startswith("|") or len(cells) < 6 or not re.fullmatch(r"U\d+", cells[0]):
+                continue
+            key, severity, area, issue, impact, fix = cells[:6]
+            entries.setdefault(key, (f"{area} — {issue}", f"{severity}. {issue}\n\n{impact}\n\nProposed fix: {fix}"))
+    else:
+        key = title = ""
+        body = []
+        for line in text.splitlines():
+            match = MILESTONE.match(line)
+            if match or line.startswith("## "):
+                if key:
+                    entries.setdefault(key, (title, "\n".join(body).strip()))
+                key, title = match.groups() if match else ("", "")
+                body = []
+            elif key:
+                body.append(line)
+        if key:
+            entries.setdefault(key, (title, "\n".join(body).strip()))
+    if not entries:
+        entries["draft"] = (next((line[2:] for line in text.splitlines() if line.startswith("# ")), goal),
+                            "Review the draft, settle open decisions and split the agreed work into build tasks.\n\n" + text)
+    return [{"key": key, "title": " ".join(title.replace("**", "").split())[:100],
+             "description": description or title} for key, (title, description) in entries.items()][:40]
+
+
+def transfer_plan(relay, rid, destination="", revision=""):
+    run = load(relay, rid)
+    if not run or run.get("state") not in ("done", "stopped") or not re.fullmatch(r"rounds/\d+/draft\.md", run.get("final") or ""):
+        return {"ok": False, "error": "Finish or stop the plan before adding its draft to Tasks."}
+    document = read_doc(relay, rid, run["final"])
+    if not document.get("ok") or not document["text"].strip():
+        return {"ok": False, "error": "The final draft is empty or unavailable."}
+    text = document["text"]
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    entries = plan_task_entries(text, run["kind"], run.get("goal") or "Review plan")
+    if not revision:
+        return {"ok": True, "revision": digest, "entries": [{"title": item["title"]} for item in entries],
+                "localBoard": appapi.relay_script(relay) == "relay-files.sh"}
+    if revision != digest:
+        return {"ok": False, "error": "The draft changed. Preview it again before adding tasks."}
+    root = pathlib.Path(destination or relay).resolve()
+    if appapi.relay_script(root) != "relay-files.sh" or (root / "relay.sh").exists() or not (root / "tasks").is_dir():
+        return {"ok": False, "error": "Choose an Agent Relay project that uses local task files."}
+    added, existing, warnings = [], [], []
+    with PLAN_IMPORT_LOCK:
+        files = [(path.stem, _read(path)) for path in (root / "tasks").glob("T*.md") if not path.is_symlink()]
+        for item in entries:
+            source = f"Source plan {rid} / {item['key']}"
+            previous = next((task for task, body in files if f"> {source}" in body.splitlines()), "")
+            if previous:
+                existing.append(previous)
+                continue
+            context = f"{source}\nLatest draft: {run['final']}\n\n{item['description']}"
+            result = appapi.add_task(root, item["title"], context[:3000])
+            if not result["ok"]:
+                return {**result, "added": added, "existing": existing, "board": root.name}
+            added.append(result["task"])
+            if result.get("warning"):
+                warnings.append(result["warning"])
+    return {"ok": True, "added": added, "existing": existing, "board": root.name, "warnings": warnings}
 
 
 # ---------------------------------------------------------------- talking it through (the owner speaks or types; the primary AI answers)

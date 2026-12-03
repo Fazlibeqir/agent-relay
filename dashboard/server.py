@@ -881,6 +881,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/council/talk/link": return council.talk_link(rel, str(body.get("id", "")), str(body.get("run", "")))
         if path == "/api/council/extend": return council.extend(rel, str(body.get("run", "")), settings=self._council_settings())
         if path == "/api/council/save": return council.save_to_project(rel, str(body.get("run", "")))
+        if path == "/api/council/tasks":
+            return council.transfer_plan(rel, str(body.get("run", "")), str(body.get("destination", "")),
+                                         str(body.get("revision", "")))
         return {"ok": False, "error": "unknown request"}
 
     def _council_get(self, p):
