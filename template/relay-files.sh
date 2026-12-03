@@ -212,8 +212,16 @@ repair_failed_round() {
   REPAIR_WHY=""; VERIFY_QUIET=1      # no blocked event while a later attempt may still fix it; the caller resets it
   while [ "$attempt" -lt "$max" ]; do
     attempt=$((attempt + 1))
-    excerpt=$(grep -a -i -E 'fail|error|assert|traceback|exception' "$TEST_LOG" | tail -n 40 | cut -c1-220)
-    [ -n "$excerpt" ] || excerpt=$(tail -n 25 "$TEST_LOG" | cut -c1-220)
+    # Most test runners stop at their FIRST failing check, so the end of the log is where it failed. Lines that merely look like failures come second:
+    # passing tests can print "FAIL" too (a regression test of a failure path), and matching alone can hide the real problem.
+    excerpt="Where the run stopped (the last lines of the log):
+$(tail -n 15 "$TEST_LOG" | cut -c1-220)
+Other lines that look like failures (some may come from checks that passed):
+$(grep -ainE 'fail|error|assert|traceback|exception' "$TEST_LOG" | awk '
+  NR <= 5 { print; next }
+  { recent[NR % 10] = $0 }
+  END { for (i = (NR > 15 ? NR - 9 : 6); i <= NR; i++) print recent[i % 10] }
+' | cut -c1-220)"
     log "round $round — the tests failed; the builder is fixing them (attempt $attempt of $max)"
     relay_runtime event activity "Tests failed for $task: the builder is fixing them (attempt $attempt of $max)" >/dev/null 2>&1 || true
     fix_before=$(git rev-parse HEAD); rm -f "$COMMIT_FILE"; LAST_OUT=""
@@ -222,7 +230,7 @@ repair_failed_round() {
 THE TESTS FAILED. Fix them. Task: $task (see $TASK_FILE).
 The relay ran the project's test command ($TEST_CMD) on HEAD $(git rev-parse --short HEAD) after the commits $before..$after and it failed. The failing lines:
 $excerpt
-The full output is in $TEST_LOG: read only the failing part. The cause may be in this task's changes or in an older change; find it and fix it in the code.
+The full output is in $TEST_LOG. If the excerpt is inconclusive, read the surrounding lines at the earlier matches. The cause may be in this task's changes or in an older change; find it and fix it in the code.
 Rules: do not delete, skip, loosen or special-case a test to make it pass (if the TEST itself is wrong, fix it and say why in your final message);
 do not add features or refactor; keep the change small. Run the failing test yourself first, then the project's single test command.
 If the failure is the environment and not the code (a missing tool, a port in use, no network), do NOT commit: start your final message with 'ENVIRONMENT: <why>'.

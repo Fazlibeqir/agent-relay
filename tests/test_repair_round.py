@@ -46,6 +46,25 @@ echo "rc=$rc calls=$calls after_is_head=$([ "$after" = "$(git rev-parse HEAD)" ]
         self.assertTrue(out.startswith("rc=0 calls=1 after_is_head=yes"), out)                  # the review sees the fix commit too
         self.assertIn("the tests pass after the fix (attempt 1)", err)
 
+    def test_the_end_of_the_log_comes_first_even_when_earlier_passing_tests_print_fail(self):
+        (self.p / "test.log").write_text("T104 storage gate: FAIL\n" * 30 + "ok line\n[checks] unused guard\nparse error: ops/x.py: BOM\nguard failed with exit code 1\n")
+        _, _, prompt = self.run_repair(pass_on=1)
+        self.assertLess(prompt.index("Where the run stopped"), prompt.index("Other lines that look like failures"))
+        head = prompt[prompt.index("Where the run stopped"):prompt.index("Other lines that look like failures")]
+        self.assertIn("parse error: ops/x.py: BOM", head)
+        self.assertIn("guard failed with exit code 1", head)
+
+    def test_noisy_matches_cannot_displace_the_first_failure(self):
+        (self.p / "test.log").write_text(
+            "ERROR: test collection stopped\n"
+            + "".join(f"PASS: fixture printed FAIL {i}\n" for i in range(1, 31))
+            + "normal cleanup output\n" * 15
+        )
+        _, _, prompt = self.run_repair(pass_on=1)
+        self.assertIn("1:ERROR: test collection stopped", prompt)
+        self.assertIn("31:PASS: fixture printed FAIL 30", prompt)
+        self.assertNotIn("16:PASS: fixture printed FAIL 15", prompt)
+
     def test_the_builder_is_shown_the_failing_lines_and_the_rules(self):
         _, _, prompt = self.run_repair(pass_on=1)
         for text in ("THE TESTS FAILED", "FAIL test_login: expected 2 got 3", "Traceback", "do not delete, skip, loosen or special-case a test",
