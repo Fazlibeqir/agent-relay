@@ -21,7 +21,7 @@ NAME_MAX = 40
 # What a paired phone may reach. Everything else answers 403 on the phone listener.
 PUBLIC_GET = {"/phone", "/phone.webmanifest"}
 PUBLIC_POST = {"/api/phone/pair"}
-VIEW_GET = {"/api/phone/summary", "/api/phone/me"}
+VIEW_GET = {"/api/phone/summary", "/api/phone/me", "/api/phone/review-media"}
 CONTROL_POST = {"/api/relay/start", "/api/relay/stop", "/api/requests/decide",
                 "/api/task/approve", "/api/task/changes", "/api/task/feedback", "/api/task/next", "/api/task/cancel"}
 

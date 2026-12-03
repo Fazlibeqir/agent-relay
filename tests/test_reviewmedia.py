@@ -175,6 +175,79 @@ class ReviewMediaTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in history], ["changes requested", "approved"])
         self.assertIn(updated["build"], self.task.read_text())
 
+    def test_phone_finds_numbered_review_without_legacy_queue(self):
+        review = self.queue_review("Turn while running.")
+        (self.root / "PLAYTEST_QUEUE.md").unlink()
+
+        summary = server.phone_summary(self.root, [])
+        self.assertEqual(len(summary["review"]), 1)
+        entry = summary["review"][0]
+        self.assertEqual(entry["id"], "T01")
+        self.assertEqual(entry["revision"], {key: review[key] for key in ("id", "number", "build", "toTry")})
+
+        self.task.write_text(self.task.read_text() + "\nChanged after review.\n")
+        self.assertEqual(server.phone_summary(self.root, [])["review"], [])
+        self.assertFalse(appapi.decide_review(self.root, "T01", review["id"], "approve")["ok"])
+
+    def test_paired_phone_previews_and_decides_the_active_revision(self):
+        review = self.queue_review("Test from a paired phone.")
+        item = self.save(revision=review["id"], build=review["build"])
+        http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.PhoneHandler)
+        thread = threading.Thread(target=http.serve_forever, daemon=True)
+        from urllib.parse import urlencode
+        with patch.object(server.Handler, "relay", self.root), patch.object(server.phone, "FILE", self.root / ".relay/phones.json"):
+            thread.start()
+            base = f"http://127.0.0.1:{http.server_port}"
+
+            def request(path, token=None, body=None):
+                headers = {"Authorization": "Bearer " + token} if token else {}
+                if body is not None:
+                    headers["Content-Type"] = "application/json"
+                data = json.dumps(body).encode() if body is not None else None
+                return urllib.request.urlopen(urllib.request.Request(base + path, data=data, headers=headers))
+
+            def pair(scope):
+                code = server.phone.start_pairing(scope)["code"]
+                with request("/api/phone/pair", body={"code": code, "name": "Test phone"}) as response:
+                    return json.load(response)["token"]
+
+            try:
+                view, control = pair("view"), pair("control")
+                with request("/api/phone/summary", view) as response:
+                    entry = json.load(response)["review"][0]
+                self.assertEqual(entry["media"][0]["id"], item["sha256"])
+                self.assertNotIn("path", entry["media"][0])
+                media = "/api/phone/review-media?" + urlencode(
+                    {"task": "T01", "revision": review["id"], "artifact": item["sha256"]})
+                with self.assertRaises(urllib.error.HTTPError) as unpaired:
+                    request(media)
+                self.assertEqual(unpaired.exception.code, 401)
+                with request(media, view) as response:
+                    self.assertEqual(response.read(), WEBM)
+                approve = {"task": "T01", "revision": review["id"]}
+                with self.assertRaises(urllib.error.HTTPError) as watch_only:
+                    request("/api/task/approve", view, approve)
+                self.assertEqual(watch_only.exception.code, 403)
+                with self.assertRaises(urllib.error.HTTPError) as stale:
+                    request("/api/task/approve", control, {**approve, "revision": "old-revision"})
+                self.assertEqual(stale.exception.code, 409)
+                with request("/api/task/changes", control, {**approve, "note": "Slow the camera down."}) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                (self.root / "camera.gd").write_text("var swing_speed = 1\n")
+                self.git("add", "camera.gd")
+                self.git("commit", "-qm", "T01: slow camera swing")
+                latest = self.queue_review("Try the second revision.")
+                with request("/api/task/approve", control, {**approve, "revision": latest["id"]}) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                self.assertIn(latest["build"], self.task.read_text())
+                with self.assertRaises(urllib.error.HTTPError) as superseded:
+                    request(media, control)
+                self.assertEqual(superseded.exception.code, 404)
+            finally:
+                http.shutdown()
+                http.server_close()
+                thread.join(timeout=5)
+
     def test_review_upload_rejects_wrong_build_and_changed_capture_workspace(self):
         review = self.queue_review("Open the camera settings.")
         current = reviewmedia.context(self.root, "T01")

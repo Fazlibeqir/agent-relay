@@ -813,12 +813,45 @@ def flux_logo():
     return ""
 
 
+PHONE_MEDIA_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                     ".webp": "image/webp", ".mp4": "video/mp4", ".webm": "video/webm"}
+
+
+def phone_review_media(state, task, review):
+    for item in state.get("artifacts", {}).get(task, []):
+        kind = PHONE_MEDIA_TYPES.get(pathlib.PurePosixPath(item["path"]).suffix.lower())
+        if kind and item.get("reviewId") == review["id"] and item.get("head") == review["build"]:
+            yield item, kind
+
+
 def phone_summary(relay, providers):
     """What the phone page shows: a trimmed copy of the dashboard state (no logs, paths or settings)."""
     if relay is None: return {"noProject": True}
     s = build_state(relay, providers)
-    titles = {t["id"]: t.get("title", "") for t in appapi.list_tasks(relay)}
+    tasks = {t["id"]: t for t in appapi.list_tasks(relay)}
     mode = appapi.relay_script(relay)
+    runtime = appapi.runtime_for(relay)
+    state = runtime.state()
+    revisions = state.get("reviews", {})
+    pending = []
+    for task_id in dict.fromkeys([*s.get("ownerQueue", []), *revisions]):
+        task = tasks.get(task_id)
+        if not task:
+            continue
+        history = revisions.get(task_id, [])
+        review = digest.active_review(runtime, state, task, history)
+        if history and not review:
+            continue
+        if not review and task_id not in s.get("ownerQueue", []):
+            continue
+        entry = {"id": task_id, "title": task.get("title", "")}
+        if review:
+            entry["revision"] = {k: review[k] for k in ("id", "number", "build", "toTry")}
+            entry["media"] = [
+                {"id": item["sha256"], "kind": kind.split("/", 1)[0], "note": item.get("note", "")[:300]}
+                for item, kind in phone_review_media(state, task_id, review)
+            ]
+        pending.append(entry)
     cards = []
     for p in s.get("providers", []):
         live, u = p.get("live") or {}, p.get("usage") or {}
@@ -830,7 +863,7 @@ def phone_summary(relay, providers):
     return {"project": relay.name, "alive": s.get("alive"), "task": s.get("task"), "round": s.get("round"),
             "phase": {k: ph.get(k) for k in ("label", "elapsed", "remaining", "estimate")} if ph else None,
             "roundDoneIn": s.get("roundDoneIn"), "providers": cards, "requests": reqs,
-            "review": [{"id": t, "title": titles.get(t, "")} for t in s.get("ownerQueue", [])],
+            "review": pending,
             "mode": "files" if mode == "relay-files.sh" else "board" if mode == "relay.sh" else "none",
             "done": s.get("done", [])[-5:], "broke": s.get("broke", [])[-5:], "now": time.time()}
 
@@ -1225,6 +1258,27 @@ class Handler(BaseHTTPRequestHandler):
                                   "application/manifest+json")
             if p == "/api/phone/summary": return reply(phone_summary(self.relay, self.providers + custom_cards(self.relay)))
             if p == "/api/phone/me": return reply({"device": phone.public_device(self.device) if self.device else None, "local": not self.is_phone})
+            if p.startswith("/api/phone/review-media?"):
+                from urllib.parse import parse_qs, urlsplit
+                query = parse_qs(urlsplit(p).query)
+                task_id, revision, artifact = (query.get(key, [""])[0] for key in ("task", "revision", "artifact"))
+                try:
+                    if self.relay is None or not re.fullmatch(r"T\d+[a-z]?", task_id):
+                        raise ValueError("Review unavailable.")
+                    runtime = appapi.runtime_for(self.relay)
+                    state = runtime.state()
+                    review = runtime.require_review(state, task_id, revision)
+                    match = next(((item, kind) for item, kind in phone_review_media(state, task_id, review)
+                                  if item["sha256"] == artifact), None)
+                    if not match:
+                        raise ValueError("This media is not attached to the active review.")
+                    item, kind = match
+                    file = appapi.artifact_file(self.relay, task_id, item["path"])
+                    if file.stat().st_size > 50 * 1024 * 1024:
+                        return reply({"error": "This file is too large to preview on the phone."}, 413)
+                    return self._send(200, file.read_bytes(), kind)
+                except (OSError, ValueError) as exc:
+                    return reply({"error": str(exc)}, 404)
             if p == "/api/phone/status": return reply(phone.status())
             if p == "/api/models": return reply(with_custom(model_catalog(), self.relay))
             if p == "/api/runtime": return reply(appapi.runtime_state(self.relay))

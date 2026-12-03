@@ -37,6 +37,15 @@ def _commits(project, tid):
         return []
 
 
+def active_review(runtime, state, task, history):
+    if not history or history[-1]["status"] != "pending" or task["state"] != "owner":
+        return None
+    try:
+        return runtime.require_review(state, task["id"], history[-1]["id"])
+    except ValueError:
+        return None
+
+
 def items(project):
     tasks = {t["id"]: t for t in appapi.list_tasks(project)}
     notes, order = _queue_notes(project)
@@ -57,12 +66,7 @@ def items(project):
         summary, to_try = (note[:m.start()].strip(" —-"), note[m.end() if "owner should" not in m.group(0).lower() else m.start():].strip()) if m else ("", note)
         gates = _open_gates(project, tid)
         history = reviews.get(tid, [])
-        active = history[-1] if history and history[-1]["status"] == "pending" and t["state"] == "owner" else None
-        if active:
-            try:
-                runtime.require_review(state, tid, active["id"])
-            except ValueError:
-                active = None
+        active = active_review(runtime, state, t, history)
         files = artifacts.get(tid, [])
         shown = [a for a in files if a.get("reviewId") == active["id"]] if active else [
             a for a in files if not a.get("reviewEvidence")]
