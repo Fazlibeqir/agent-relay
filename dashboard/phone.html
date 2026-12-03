@@ -40,7 +40,12 @@ button{font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--li
 button.p{background:var(--ok);border-color:var(--ok);color:#fff}
 button.d{border-color:var(--bad);color:var(--bad)}
 button:disabled{opacity:.5}
-input{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);margin:8px 0}
+input,textarea{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);margin:8px 0}
+textarea{min-height:96px;resize:vertical}
+dialog.card{width:min(calc(100% - 32px),420px);margin:auto;color:var(--text)}
+dialog::backdrop{background:#0009}
+dialog p{margin:8px 0}
+#evidence-content img,#evidence-content video{display:block;width:100%;max-height:60vh;object-fit:contain}
 .err{color:var(--bad)}
 .toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);padding:12px 14px;border-radius:10px;font-weight:600;display:none}
 .files{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}
@@ -51,6 +56,25 @@ li{margin:3px 0}
 <body>
 <header><img src="/assets/agent-relay.svg" alt=""><div class="t" id="title">Agent Relay</div><span class="pill" id="pill">…</span></header>
 <main id="main"><div class="card mute">Loading…</div></main>
+<dialog class="card" id="decision" aria-labelledby="decision-title">
+  <form id="decision-form">
+    <h2 class="big" id="decision-title"></h2>
+    <p id="decision-description"></p>
+    <label id="decision-note-label" hidden>What should change?<textarea id="decision-note" maxlength="1000"></textarea></label>
+    <p class="err" id="decision-error" role="alert" hidden></p>
+    <div class="btns">
+      <button type="button" id="decision-cancel">Cancel</button>
+      <button type="button" id="decision-latest" hidden>Open latest review</button>
+      <button type="submit" class="p" id="decision-submit"></button>
+    </div>
+  </form>
+</dialog>
+<dialog class="card" id="evidence" aria-labelledby="evidence-title">
+  <h2 class="big" id="evidence-title">Review evidence</h2>
+  <p id="evidence-status" role="status"></p>
+  <div id="evidence-content"></div>
+  <button type="button" id="evidence-close">Close</button>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script>
 "use strict";
@@ -58,6 +82,9 @@ const KEY = "agentRelayPhoneToken";
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let token = null, me = null, last = null, lastOk = 0, busy = false, timer = null;
+const decision = $("decision"), evidence = $("evidence");
+let evidenceUrl, evidenceButton, evidenceRequest;
+let pendingDecision;
 try { token = localStorage.getItem(KEY); } catch (e) {}
 
 function toast(msg) { const t = $("toast"); t.setAttribute("role", /could not|failed|error|not allowed|denied/i.test(msg) ? "alert" : "status"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 3500); }
@@ -75,6 +102,8 @@ async function api(path, body) {
 }
 
 function forget(msg) {
+  if (decision.open) closeDecision();
+  if (evidence.open) evidence.close();
   token = null; me = null; try { localStorage.removeItem(KEY); } catch (e) {}
   clearInterval(timer); showPair(msg || "This phone is no longer paired.");
 }
@@ -123,10 +152,51 @@ function offline() {
 }
 
 async function refresh() {
+  if (busy || decision.open || evidence.open) return;
   let s;
-  try { s = await api("/api/phone/summary"); } catch (e) { if (e.message !== "unpaired") offline(); return; }
+  try { s = await api("/api/phone/summary"); } catch (e) {
+    if (e.message !== "unpaired" && !busy && !decision.open) offline();
+    return;
+  }
+  if (busy || decision.open || evidence.open || !token) return;
   last = s; lastOk = Date.now(); render(s);
 }
+
+async function openEvidence(button) {
+  const {t:task, revision, artifact, kind, note} = button.dataset;
+  evidenceButton = button;
+  evidenceRequest = new AbortController();
+  const signal = evidenceRequest.signal;
+  $("evidence-status").textContent = "Loading review evidence…";
+  evidence.showModal();
+  $("evidence-close").focus();
+  const params = new URLSearchParams({task, revision, artifact});
+  try {
+    const response = await fetch("/api/phone/review-media?" + params,
+      {headers:{Authorization:"Bearer " + token}, signal});
+    if (response.status === 401) { forget(); return; }
+    if (!response.ok) throw Error((await response.json()).error);
+    const blob = await response.blob();
+    if (signal.aborted) return;
+    evidenceUrl = URL.createObjectURL(blob);
+    const media = document.createElement(kind === "video" ? "video" : "img");
+    if (kind === "video") { media.controls = true; media.playsInline = true; }
+    else media.alt = note || "Review screenshot";
+    media.src = evidenceUrl;
+    $("evidence-content").replaceChildren(media);
+    $("evidence-status").textContent = note;
+  } catch (error) {
+    if (!signal.aborted) $("evidence-status").textContent = error.message || "Could not load the evidence.";
+  }
+}
+$("evidence-close").onclick = () => evidence.close();
+evidence.addEventListener("close", () => {
+  evidenceRequest?.abort();
+  if (evidenceUrl) URL.revokeObjectURL(evidenceUrl);
+  evidenceUrl = null;
+  $("evidence-content").replaceChildren();
+  evidenceButton?.focus({preventScroll:true});
+});
 
 function render(s) {
   const can = me && me.scope === "control";
@@ -152,7 +222,13 @@ function render(s) {
 
   h += `<div class="card"><h2>Waiting for your review · ${s.review.length}</h2>` + (s.review.length ? s.review.slice(0, 15).map(t => `<div class="item">
       <b>${esc(t.id)}</b> <span class="small">${esc(t.title)}</span>
-      ${can ? `<div class="btns"><button class="p" data-a="approve" data-t="${esc(t.id)}">Looks good</button><button data-a="changes" data-t="${esc(t.id)}">Needs changes</button></div>` : ""}
+      ${t.revision ? `<div class="small"><b>Review ${esc(t.revision.number)}</b> · Build <code title="${esc(t.revision.build)}">${esc(t.revision.build.slice(0, 12))}</code></div>
+        <p class="small">${esc(t.revision.toTry || "Open the review on the computer for instructions.")}</p>
+        <div class="btns" data-media-task="${esc(t.id)}"></div>` : ""}
+      ${can ? `<div class="btns">
+        ${(t.revision || s.mode === "board") ? `<button class="p" data-a="approve" data-t="${esc(t.id)}" data-revision="${esc(t.revision?.id)}" data-number="${esc(t.revision?.number)}">Looks good</button>` : ""}
+        <button data-a="changes" data-t="${esc(t.id)}" data-revision="${esc(t.revision?.id)}" data-number="${esc(t.revision?.number)}">Needs changes</button>
+      </div>` : ""}
     </div>`).join("") + (s.review.length > 15 ? `<div class="mute small">… and ${s.review.length - 15} more on the computer.</div>` : "")
     : `<div class="mute small">Nothing right now.</div>`) + `</div>`;
 
@@ -168,30 +244,158 @@ function render(s) {
       + s.broke.slice().reverse().map(d => `<li><span style="color:var(--bad)">✗</span> ${esc(d.ts)} ${esc(d.msg)}</li>`).join("") + `</ul></div>`;
   }
   if (!can) h += `<div class="mute small">This phone can only view. To act from it, remove it on the computer and pair it again with control.</div>`;
-  $("main").innerHTML = h;
-  $("main").querySelectorAll("button[data-a]").forEach(b => b.onclick = () => act(b));
+  const main = $("main");
+  const focused = main.contains(document.activeElement) ? document.activeElement.dataset : null;
+  main.innerHTML = h;
+  for (const row of main.querySelectorAll("[data-media-task]")) {
+    const task = s.review.find(t => t.id === row.dataset.mediaTask);
+    for (const item of task?.media || []) {
+      const button = document.createElement("button");
+      Object.assign(button.dataset, {a:"evidence", t:task.id, revision:task.revision.id, artifact:item.id,
+                                    kind:item.kind, note:item.note});
+      button.textContent = item.kind === "video" ? "Play review clip" : "View screenshot";
+      row.append(button);
+    }
+    row.hidden = !row.childElementCount;
+  }
+  const buttons = [...main.querySelectorAll("button[data-a]")];
+  buttons.forEach(b => b.onclick = () => act(b));
+  if (focused?.a) {
+    buttons.find(b => ["a", "t", "id", "revision", "artifact"].every(key => b.dataset[key] === focused[key]))
+      ?.focus({preventScroll:true});
+  }
 }
 
-async function act(b) {
-  const a = b.dataset.a, t = b.dataset.t, id = b.dataset.id;
-  let path, body, done;
-  if (a === "start") { path = "/api/relay/start"; body = {}; done = "Starting."; }
-  else if (a === "stop") { if (!confirm("Stop the relay now? The task being built is interrupted.")) return; path = "/api/relay/stop"; body = {}; done = "Stopped."; }
-  else if (a === "allow" || a === "deny") { if (!confirm((a === "allow" ? "Allow" : "Deny") + " this request?")) return; path = "/api/requests/decide"; body = { id, decision: a === "allow" ? "approve" : "deny" }; done = a === "allow" ? "Allowed." : "Denied."; }
-  else if (a === "approve") { if (!confirm("Approve " + t + "? This records your sign-off.")) return; path = "/api/task/approve"; body = { task: t }; done = t + " approved."; }
-  else if (a === "changes") { const note = prompt("What should change in " + t + "?"); if (!note || !note.trim()) return; path = last && last.mode === "files" ? "/api/task/feedback" : "/api/task/changes"; body = { task: t, note }; done = "Feedback sent for " + t + "."; }
-  else return;
-  busy = true; b.disabled = true;
-  try {
-    let r = await api(path, body);
-    if (!r.ok && r.needsDecision === "unfinished") {
-      if (confirm(r.error + "\n\nSave those changes aside on the computer (nothing is lost), clean the project, and start?")) r = await api(path, { saveAside: true });
-      else { busy = false; b.disabled = false; return; }
-    }
-    toast(r.ok ? (r.message || done) : (r.error || "That did not work."));
-  } catch (e) { if (e.message !== "unpaired") toast("Could not reach the computer."); }
-  busy = false; refresh();
+function openDecision(action) {
+  pendingDecision = action;
+  $("decision-title").textContent = action.title;
+  $("decision-description").textContent = action.description || "";
+  $("decision-description").hidden = !action.description;
+  const note = $("decision-note");
+  $("decision-note-label").hidden = !action.needsNote;
+  note.required = Boolean(action.needsNote);
+  note.value = "";
+  $("decision-error").hidden = true;
+  $("decision-latest").hidden = true;
+  $("decision-submit").textContent = action.submit;
+  decision.showModal();
+  (action.needsNote ? note : $("decision-cancel")).focus();
 }
+
+function act(button) {
+  if (busy) return;
+  const {a, t, id, revision, number} = button.dataset;
+  const review = number ? t + " · Review " + number : t;
+  if (a === "evidence") { openEvidence(button); return; }
+  if (a === "start") {
+    sendAction({path:"/api/relay/start", body:{}, done:"Starting.", button});
+    return;
+  }
+  let action;
+  if (a === "stop") {
+    action = {path:"/api/relay/stop", body:{}, title:"Stop relay?", description:"This interrupts the current task.", submit:"Stop relay", done:"Stopped."};
+  } else if (a === "allow" || a === "deny") {
+    const label = a === "allow" ? "Allow" : "Deny";
+    action = {path:"/api/requests/decide", body:{id, decision:a === "allow" ? "approve" : "deny"}, title:label + " this request?", submit:label, done:a === "allow" ? "Allowed." : "Denied."};
+  } else if (a === "approve") {
+    action = {path:"/api/task/approve", body:{task:t, revision}, title:"Approve " + review + "?", submit:"Approve", done:review + " approved."};
+  } else if (a === "changes") {
+    action = {path:!revision && last?.mode === "files" ? "/api/task/feedback" : "/api/task/changes",
+      body:{task:t, revision}, title:"Request changes for " + review, submit:"Send feedback",
+      done:"Feedback sent for " + review + ".", needsNote:true};
+  }
+  if (action) openDecision({...action, button});
+}
+
+function decisionError(message) {
+  const error = $("decision-error");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+async function sendAction(action) {
+  if (busy) return;
+  busy = true;
+  action.button.disabled = true;
+  $("decision-submit").disabled = true;
+  $("decision-cancel").disabled = true;
+  $("decision-note").readOnly = true;
+  let startConfirmation;
+  try {
+    const response = await api(action.path, action.body);
+    if (response.ok) {
+      if (decision.open) closeDecision();
+      toast(response.message || action.done);
+    } else if (response.needsDecision === "unfinished" && action.path === "/api/relay/start" && !action.body.saveAside) {
+      startConfirmation = {...action, title:"Start with unfinished changes?", description:response.error,
+        submit:"Save aside and start", body:{saveAside:true}};
+    } else if (decision.open) {
+      decisionError(response.error || "That did not work.");
+      if (action.body.revision && /latest review/i.test(response.error || "")) {
+        pendingDecision.stale = true;
+        $("decision-latest").hidden = false;
+      }
+    } else {
+      toast(response.error || "That did not work.");
+    }
+  } catch (error) {
+    if (error.message !== "unpaired") {
+      if (decision.open) decisionError("Could not reach the computer. Try again when it reconnects.");
+      else toast("Could not reach the computer.");
+    }
+  } finally {
+    busy = false;
+    action.button.disabled = false;
+    $("decision-submit").disabled = Boolean(pendingDecision?.stale);
+    $("decision-cancel").disabled = false;
+    $("decision-note").readOnly = false;
+    if (startConfirmation) openDecision(startConfirmation);
+    else if (!decision.open && token) {
+      if (action.button.isConnected) action.button.focus({preventScroll:true});
+      refresh();
+    }
+    else if (decision.open && document.activeElement === document.body) {
+      (action.needsNote ? $("decision-note") : $("decision-submit")).focus();
+    }
+  }
+}
+
+function closeDecision() {
+  const button = pendingDecision?.button;
+  pendingDecision = null;
+  decision.close();
+  if (button?.isConnected) button.focus({preventScroll:true});
+}
+
+function cancelDecision() {
+  if (busy) return;
+  closeDecision();
+  if (token) refresh();
+}
+
+$("decision-cancel").onclick = cancelDecision;
+$("decision-latest").onclick = async () => {
+  const task = pendingDecision?.body.task;
+  closeDecision();
+  await refresh();
+  const latest = [...$("main").querySelectorAll("button[data-a]")].find(b => b.dataset.t === task);
+  latest?.scrollIntoView({block:"center"});
+  latest?.focus({preventScroll:true});
+  if (!latest) toast("There is no pending review for this task.");
+};
+decision.addEventListener("cancel", event => {
+  event.preventDefault();
+  cancelDecision();
+});
+$("decision-form").onsubmit = event => {
+  event.preventDefault();
+  if (!pendingDecision || pendingDecision.stale || busy) return;
+  const action = pendingDecision;
+  const note = $("decision-note").value.trim();
+  if (action.needsNote && !note) { decisionError("Enter what should change."); return; }
+  $("decision-error").hidden = true;
+  sendAction(action.needsNote ? {...action, body:{...action.body, note}} : action);
+};
 
 const m = location.hash.match(/pair=([A-Za-z0-9]+)/);
 if (m) showPair(token ? "This phone is already paired; pairing again replaces it." : "", m[1].toUpperCase());
