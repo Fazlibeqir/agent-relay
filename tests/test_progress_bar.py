@@ -4,31 +4,50 @@ import subprocess
 import unittest
 from pathlib import Path
 
+
 PAGE = (Path(__file__).resolve().parents[1] / "dashboard" / "index.html").read_text(encoding="utf-8")
+NODE = shutil.which("node")
 
 
+@unittest.skipUnless(NODE, "node is not installed")
 class ProgressBar(unittest.TestCase):
-    def test_the_now_card_uses_the_waiting_rules(self):
-        self.assertIn("@keyframes pstripe", PAGE)
-        self.assertRegex(PAGE, r"@keyframes pstripe\{from\{background-position:0 0\}to\{background-position:-\d+px 0\}\}")      # stripes run backwards
-        self.assertIn("prefers-reduced-motion", PAGE)
-        self.assertIn('class="spin"', PAGE)
-        self.assertIn("progress(el,frac,", PAGE)
-        self.assertNotIn("Math.min(frac*100,94)", PAGE)      # the old bar stopped at 94%
+    def check_javascript(self, checks):
+        start = PAGE.index("function phaseProgress(")
+        end = PAGE.index("const bar=", start)
+        fmt = re.search(r"const fmt=.*?;\n", PAGE, re.S).group(0)
+        result = subprocess.run([NODE, "-e", fmt + PAGE[start:end] + checks], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
-    @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_it_eases_in_over_the_estimated_time(self):
-        src = re.search(r"function creep\(frac\)\{.*?\}", PAGE).group(0)
-        js = src + ";const a=creep(0.25),b=creep(0.5),c=creep(0.75),d=creep(1);if(!(b-a<c-b&&c-b<d-c))throw new Error('not accelerating');if(Math.abs(d-90)>0.01)throw new Error('90 at the estimate');console.log('ok')"
-        out = subprocess.run(["node", "-e", js], capture_output=True, text=True)
-        self.assertEqual(out.stdout.strip(), "ok", out.stderr)
+    def test_serial_and_unmeasured_parallel_progress_are_indeterminate(self):
+        self.check_javascript("""
+const assert=require("node:assert/strict");
+for(const html of [phaseProgress("SUITE", []),phaseProgress("BUILD", [{done:false}]),phaseProgress("BUILD", [{},{}])]){
+  assert.match(html,/role="progressbar"/);
+  assert.doesNotMatch(html,/aria-valuenow|width:/);
+}
+""")
 
-    @unittest.skipUnless(shutil.which("node"), "node is not installed")
-    def test_the_fill_never_stalls_and_never_reaches_the_end(self):
-        src = re.search(r"function creep\(frac\)\{.*?\}", PAGE).group(0)
-        js = src + ";let last=-1;for(let f=0.01;f<=5;f+=0.01){const v=creep(f);if(v<=last||v>=99)throw new Error('bad at '+f+': '+v);last=v}console.log('ok')"
-        out = subprocess.run(["node", "-e", js], capture_output=True, text=True)
-        self.assertEqual(out.stdout.strip(), "ok", out.stderr)
+    def test_parallel_build_count_moves_only_when_a_lane_finishes(self):
+        self.check_javascript("""
+const assert=require("node:assert/strict");
+const lanes=[{done:true,elapsed:20},{done:false,elapsed:130}];
+const progress=phaseProgress("BUILD",lanes);
+assert.match(progress,/aria-valuenow="1"/);
+assert.match(progress,/aria-valuetext="1 of 2 builds finished"/);
+lanes[1].elapsed=800;
+assert.equal(phaseProgress("BUILD",lanes),progress);
+lanes[1].done=true;
+assert.match(phaseProgress("BUILD",lanes),/aria-valuenow="2"/);
+""")
+
+    def test_estimate_reports_when_usual_time_is_exceeded(self):
+        self.check_javascript("""
+const assert=require("node:assert/strict");
+assert.equal(phaseEstimate({},10),"");
+assert.equal(phaseEstimate({estimate:60},30),"Estimated time left: 0:30");
+assert.match(phaseEstimate({estimate:60},60),/Taking longer than usual/);
+assert.match(phaseEstimate({estimate:60},110),/Taking longer than usual/);
+""")
 
 
 if __name__ == "__main__":
