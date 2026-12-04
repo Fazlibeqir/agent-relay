@@ -59,8 +59,9 @@ manifest={'task':os.environ['RELAY_REVIEW_TASK'],'build':os.environ['RELAY_REVIE
         self.assertIn("No clip for this build yet", page)
         self.assertNotIn("Record workflow", page)
         self.assertNotIn('type="file"', page)
-        self.assertNotIn('data-a="approve"', page)
-        self.assertFalse(fixtures.appapi.decide_review(self.root, "T01", self.review["id"], "approve")["ok"])
+        self.assertIn('data-a="approve"', page)                       # the owner can still decide: the page asks "Approve anyway?" when no clip is tied to the build
+        self.assertIn('data-tied="0"', page)
+        self.assertFalse(fixtures.appapi.decide_review(self.root, "T01", self.review["id"], "approve")["ok"])    # the API default still refuses without the owner's anyway
 
     def test_broken_capture_stays_automatic_work(self):
         self.helper.write_text("raise SystemExit(1)\n")
