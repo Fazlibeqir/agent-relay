@@ -10,6 +10,7 @@
 set -uo pipefail
 command -v python >/dev/null 2>&1 || python() { python3 "$@"; }      # Linux often has only python3
 
+for _v in MAX_REPAIRS MAX_TASK_ROUNDS MAX_STALLS SLEEP_ON_LIMIT; do if [ -n "${!_v+x}" ]; then eval "ENV_SET_$_v=1"; fi; done; unset _v; RELAY_RUN_OPTIONS_FROM_SETTINGS=1   # set in the environment: the settings file does not override them; the rest come from the settings file
 SLEEP_ON_LIMIT="${SLEEP_ON_LIMIT:-1800}"
 AGENT_TIMEOUT_OVERRIDE="${AGENT_TIMEOUT:-}"
 AGENT_TIMEOUT="${AGENT_TIMEOUT:-5400}"

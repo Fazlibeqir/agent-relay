@@ -40,6 +40,19 @@ select,input,textarea{font:inherit;padding:5px 7px;border-radius:6px;border:1px 
 textarea{width:100%;min-height:90px}label.l{display:block;margin:12px 0 4px;font-weight:600}
 .srow{display:grid;grid-template-columns:110px 130px 1fr 170px;gap:8px;align-items:center;padding:4px 0}
 .srow>*{min-width:0}.srow input,.srow select{max-width:100%}
+.subtabs{display:flex;flex-wrap:wrap;gap:0 2px;border-bottom:1px solid var(--line);margin:0 0 12px}
+@media(max-width:640px){.subtabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}}
+.subtabs button{border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;background:none;padding:9px 13px;white-space:nowrap;color:var(--mute);cursor:pointer}
+.subtabs button:hover{color:var(--ink)}.subtabs button[aria-selected=true]{color:var(--ink);font-weight:600;border-bottom-color:var(--acc)}
+.panelintro{margin:2px 0 4px}.setpanel[hidden],.setbar[hidden],#setcard[hidden]{display:none}
+.setbar{position:sticky;top:0;z-index:5;display:flex;justify-content:space-between;align-items:center;gap:8px 14px;flex-wrap:wrap;background:var(--card);padding:6px 0 10px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.setsec{border:1px solid var(--line);border-radius:10px;margin:12px 0;background:var(--card)}.setsec>summary{cursor:pointer;padding:11px 14px;font-weight:600;list-style:none;display:flex;gap:6px;align-items:baseline;flex-wrap:wrap}
+.setsec>summary::-webkit-details-marker{display:none}.setsec>summary::after{content:"▾";margin-left:auto;color:var(--mute)}.setsec:not([open])>summary::after{content:"▸"}.setsec[open]>summary{border-bottom:1px solid var(--line)}
+.setsec>summary span{font-weight:400}.secbody{padding:2px 14px 8px}
+.setrow{display:grid;grid-template-columns:minmax(150px,240px) minmax(0,1fr);gap:6px 18px;padding:11px 0;border-bottom:1px solid var(--line);align-items:start}.setrow:last-child{border-bottom:0}
+.setlab b{display:block;font-weight:600}.setlab span{display:block;font-size:12px;color:var(--mute);margin-top:1px}
+.setctl{display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center;min-width:0}.setctl>*{min-width:0}.setctl select,.setctl input[type=number]{max-width:100%}.setctl label{display:inline-flex;gap:5px;align-items:center}
+@media(max-width:640px){.setrow{grid-template-columns:1fr}}
 #runtime-events p{overflow-wrap:anywhere}#runtime-calls th{text-align:left;font-weight:600;padding:7px 8px 7px 0}
 button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
 @media(max-width:640px){.srow{grid-template-columns:1fr 1fr}}
@@ -159,6 +172,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
   <div id="tab-tasks" hidden></div>
 
   <div id="tab-setup" hidden>
+    <div id="settabs" class="subtabs" role="tablist" aria-label="Settings"></div>
     <section class="card" id="project-access" hidden aria-labelledby="project-access-title">
       <h2 id="project-access-title">AI project access</h2>
       <div id="project-access-tools"></div>
@@ -166,13 +180,14 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
       <label id="project-access-policy"><input type="checkbox" id="project-access-only"> Use only AI tools that pass</label>
       <p id="project-access-status" class="small" role="status"></p>
     </section>
-    <div class="card"><h2>Settings: who does what (applies from the next agent call, no restart)</h2>
+    <div class="card" id="setcard"><div class="setbar"><div><h2 style="margin:0">Settings</h2><span class="mute small">Who does what, and what happens when something goes wrong. Applies from the next agent call: no restart.</span></div>
+        <div class="row2"><span class="warnc small" id="setdirty" role="status"></span><button id="setreload">Reload</button><button id="setsave" class="pri">Save changes</button></div></div>
       <div id="setmsg"></div><div id="setform" class="mute">loading…</div>
       <details id="rolebox" class="card" style="margin-top:14px"><summary><b>Roles</b> <span class="mute small">what each AI role is told. You can read and change it here.</span></summary><div id="roleform" class="mute">loading…</div>
         <div id="roleimport" class="card" style="margin:8px 0;padding:10px 12px"><b>Import a role from another project</b> <span class="mute small">a folder with Claude-style agents (.claude/agents). Read only: it fills a role box above, and you still review and save it.</span>
           <div class="row2" style="margin-top:6px"><input id="imp-folder" type="text" placeholder="C:\path\to\project" style="flex:1;min-width:200px" aria-label="Folder to import from"><button id="imp-scan" type="button">Look</button></div>
           <div id="imp-list" class="small" style="margin-top:6px"></div></div></details>
-      <div style="margin-top:10px"><button id="setsave">Save</button> <button id="setreload">Reload</button> <span class="mute small" id="setnote"></span> <span class="warnc small" id="setdirty" role="status"></span></div></div>
+      <p class="mute small" id="setnote" style="margin:10px 0 0"></p></div>
     <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div></div>
     <div class="card" id="phonecard"><h2>Phones</h2><div id="phonebox" class="mute">loading…</div></div>
   </div>
@@ -918,7 +933,7 @@ async function refreshProjectAccess(){
   if(access&&project===WZ.project.path&&!accessBusy)drawProjectAccess(access)
 }
 function drawProjectAccess(access){
-  $("#project-access").hidden=!access.supported&&!access.updateNeeded;
+  $("#project-access").dataset.available=(access.supported||access.updateNeeded)?"1":"";$("#project-access").hidden=!access.supported&&!access.updateNeeded;if(window.buildSetTabs)buildSetTabs();
   $("#project-access-policy").hidden=!access.supported;
   $("#project-access-only").checked=!!access.checkedOnly;
   $("#project-access-note").textContent=access.supported
@@ -1233,21 +1248,55 @@ async function loadSettings(){
   for(const p of s.providers){if(!CAT[p])CAT[p]={models:[],efforts:[]}}
   $("#setmsg").innerHTML=(s.errors||[]).map(x=>`<div class="bad">✗ ${esc(x)}</div>`).join("")+(s.warnings||[]).map(x=>`<div class="warnc">${esc(x)}</div>`).join("");
   const fm=e.models||{},N=[1,2,3,5,10,15,20,30,50];
-  $("#setform").innerHTML=`<div class="srow"><b>One AI only</b><span style="grid-column:2/-1"><label><input type="checkbox" id="solo" ${e.solo?"checked":""}> Solo mode: one AI does every role, including reviewing its own work</label> <span class="warnc small">Less safe than two AIs: the tests still run and the HUMAN checks stay yours.</span><br>${(s.builtin||[]).map(p=>`<button type="button" data-solo="${esc(p)}">Use ${esc(p)} for everything</button>`).join(" ")}</span></div>`+ROLES.map(([r,l])=>{const v=e.roles[r]||{provider:"none"};
-    return `<div class="srow"><b>${l}</b><select id="p_${r}" aria-label="${l} AI">${optList(["none",...s.providers],v.provider||"none")}</select><select id="m_${r}" aria-label="${l} model"></select><select id="e_${r}" aria-label="${l} reasoning"></select></div>`}).join("")
-  +`<div class="srow"><b>Builder backups</b><span style="grid-column:2/-1">${["copilot","opencode","codex"].map(f=>`<label style="margin-right:12px"><input type="checkbox" id="fb_${f}" ${e.fallbackBuilders.includes(f)?"checked":""}> ${f}</label>`).join("")} · max backup calls per day <select id="fbmax" aria-label="Most backup calls per day">${N.map(n=>`<option ${n===e.fallbackMaxPerDay?"selected":""}>${n}</option>`).join("")}${N.includes(e.fallbackMaxPerDay)?"":`<option selected>${e.fallbackMaxPerDay}</option>`}</select> &middot; switch to the next AI when one is at <select id="nearlimit" aria-label="Switch to the next AI at this share of its usage limit">${(()=>{const cur=e.nearLimit??0.9,P=[0,0.7,0.8,0.9,0.95],list=P.includes(cur)?P:[...P,cur].sort((a,b)=>a-b);return list.map(n=>`<option value="${n}" ${n===cur?"selected":""}>${n?Math.round(n*100)+"%":"never early"}</option>`).join("")})()}</select> of its limit</span></div>
-   ${["dispatcher","reviewer"].map(role=>{const selected=(e.fallbackRoles||{})[role]||[];
-     const order=[...new Set([...selected,"codex","copilot","opencode","claude"])];
-     return `<div class="srow"><b>${role==="dispatcher"?"Dispatcher backups":"Reviewer backups"}</b><span style="grid-column:2/-1">${order.map(p=>`<label style="margin-right:12px"><input type="checkbox" data-role-backup="${role}" value="${p}" ${selected.includes(p)?"checked":""}> ${p}</label>`).join("")}</span></div>`}).join("")}
-   <div class="srow"><b>Only these roles</b><span style="grid-column:2/-1" class="small">Optional, per AI: the roles it may take (dispatcher, builder, reviewer, cleaner), separated by spaces. Empty means any. It is your decision, not something the relay measured. ${s.providers.map(p=>`<label style="margin-right:12px">${esc(p)} <input data-limit-roles="${esc(p)}" value="${esc((((e.providerLimits||{})[p]||{}).allowedRoles||[]).join(" "))}" placeholder="any" style="width:150px"></label>`).join("")}</span></div>
-   <div class="srow"><b>Backup models</b><span style="grid-column:2/-1">Copilot <select id="fm_copilot" aria-label="Copilot backup model">${selOpts(CAT.copilot.models,fm.copilot)}</select> · OpenCode <select id="fm_opencode" aria-label="OpenCode backup model">${selOpts(CAT.opencode.models,fm.opencode)}</select></span></div>
-   <div class="srow"><b>AI asks for permission</b><span style="grid-column:2/-1"><label style="margin-right:14px"><input type="radio" name="apmode" value="ask" ${(e.approvals||{}).mode!=="auto"?"checked":""}> I decide (Accept / Deny buttons)</label><label><input type="radio" name="apmode" value="auto" ${(e.approvals||{}).mode==="auto"?"checked":""}> An AI judge decides</label></span></div>
-   <div class="srow" id="judgerow"><b>The judge</b><select id="p_judge" aria-label="Judge AI">${optList(["reviewer",...s.providers],((e.approvals||{}).judge||{}).provider||"reviewer")}</select><select id="m_judge" aria-label="Judge model"></select><select id="e_judge" aria-label="Judge reasoning"></select></div>
-   <div class="srow"><b></b><span style="grid-column:2/-1"><label><input type="checkbox" id="ap_secrets" ${(e.approvals||{}).autoSecrets?"checked":""}> Let the judge decide about secret-looking files and uploads too <span class="warnc small">(leave this off unless you accept the risk: when it is off, Relay always asks you first)</span></label><div class="mute small">The judge says approve, deny, or "ask" when only you can know. Everything it decides is listed under Recent permission decisions.</div></span></div>
-   <div class="srow"><b>Idle chores</b><span style="grid-column:2/-1">${[["backend","Java backend tests"],["digest","Review digest"]].map(([k,l])=>`<label style="margin-right:12px"><input type="checkbox" id="ic_${k}" ${(e.idleChores||[]).includes(k)?"checked":""}> ${l}</label>`).join("")}<span class="mute small">(no AI; they run while every AI is out of usage)</span></span></div>
-   <details><summary>Routing capabilities and run limits</summary><p class="small">Declare only capabilities you have verified for each tool. Add required capabilities with a REQUIRES: line in a task, or requiredCapabilities in relay.project.json. A connector is not assumed to transfer between AIs.</p>
-   ${s.providers.map(p=>`<label class="srow"><b>${esc(p)} capabilities</b><input style="grid-column:2/-1" data-capabilities="${esc(p)}" value="${esc(((e.capabilities||{})[p]||[]).join(", "))}" placeholder="repository, shell, notion"></label>`).join("")}
-   ${Object.entries(e.limits||{}).map(([key,value])=>`<label class="srow"><b>${esc(({callsPerTask:"Calls per task",callsPerProviderDay:"Calls per provider/day",failuresPerTask:"Failures per task",sameFailureLimit:"Repeated identical failures",timeoutSeconds:"Call timeout (seconds)",idleWarningSeconds:"No-output warning (seconds)"})[key]||key)}</b><input type="number" min="1" max="86400" data-limit="${esc(key)}" value="${esc(value)}"></label>`).join("")}</details>`;
+  const provs=s.providers,lim=e.limits||{};
+  const row=(label,help,ctl,id)=>`<div class="setrow"${id?` id="${id}"`:""}><div class="setlab"><b>${label}</b>${help?`<span>${help}</span>`:""}</div><div class="setctl">${ctl}</div></div>`;
+  const sec=(id,title,intro,body)=>`<section class="setpanel" id="sec-${id}" role="tabpanel" aria-labelledby="tab-sec-${id}" data-label="${title}" hidden><p class="mute small panelintro">${intro.charAt(0).toUpperCase()+intro.slice(1)}.</p>${body}</section>`;
+  const nums=(list,cur,fmt)=>{const L=list.includes(cur)?list:[...list,cur].sort((a,b)=>a-b);return L.map(n=>`<option value="${n}"${n===cur?" selected":""}>${fmt?fmt(n):n}</option>`).join("")};
+  const mins=n=>n<60?n+" min":(n/60)+" h";
+  const roleHelp={dispatcher:"Picks the next task from the board.",builder:"Writes the code and the tests.",reviewer:"Checks the work and says what you should look at.",cleaner:"Optional. Tidies up when nothing else is running."};
+  const backups=(role,label,help)=>{const selected=(e.fallbackRoles||{})[role]||[];const order=[...new Set([...selected,"codex","copilot","opencode","claude"])];
+    return row(label,help,order.map(p=>`<label><input type="checkbox" data-role-backup="${role}" value="${p}"${selected.includes(p)?" checked":""}> ${p}</label>`).join(""))};
+  const limitInfo={callsPerTask:["Calls per task","The most AI calls one task may use."],callsPerProviderDay:["Calls per AI per day","The most calls to one AI in a day."],failuresPerTask:["Failures per task","Failed calls one task may have before it is held."],
+    sameFailureLimit:["Same failure, repeated","The same failure this many times in a row stops that task."],timeoutSeconds:["Seconds one call may run","An AI call that runs longer is stopped."],idleWarningSeconds:["Seconds without output","How long an AI may be silent before the page warns you."]};
+  const nearOptions=(()=>{const cur=e.nearLimit??0.9,P=[0,0.7,0.8,0.9,0.95],list=P.includes(cur)?P:[...P,cur].sort((a,b)=>a-b);return list.map(n=>`<option value="${n}"${n===cur?" selected":""}>${n?Math.round(n*100)+"% used":"never early"}</option>`).join("")})();
+  $("#setform").innerHTML=
+   sec("who","Who does the work","one AI for each job, or one AI for everything",
+     row("One AI only","Solo mode: one AI does every job, including reviewing its own work. Less safe than two AIs: the tests still run and the HUMAN checks stay yours.",
+       `<label><input type="checkbox" id="solo"${e.solo?" checked":""}> Solo mode</label>${(s.builtin||[]).map(p=>`<button type="button" data-solo="${esc(p)}">Use ${esc(p)} for everything</button>`).join(" ")}`)
+     +ROLES.map(([r,l])=>{const v=e.roles[r]||{provider:"none"};return row(l,roleHelp[r]||"",`<select id="p_${r}" aria-label="${l} AI">${optList(["none",...provs],v.provider||"none")}</select><select id="m_${r}" aria-label="${l} model"></select><select id="e_${r}" aria-label="${l} reasoning"></select>`)}).join("")
+     +row("Advisor model","A stronger model the reviewer can ask for a second opinion.",`<select id="fm_advisor" aria-label="Advisor model">${selOpts((CAT.claude||{models:[]}).models,fm.advisor)}</select>`),true)
+   +sec("mode","How the work runs","one task at a time, or several at once",
+     row("Work mode","In parallel, the dispatcher gives different tasks to different builders at the same time. Merging, testing and review still go one at a time. This one saves as soon as you pick it.",
+       `<label><input type="radio" name="wmode" value="serial"${e.mode!=="parallel"?" checked":""}> One task at a time</label><label><input type="radio" name="wmode" value="parallel"${e.mode==="parallel"?" checked":""}> In parallel</label><span class="mute small" id="wmodemsg" role="status"></span>`)
+     +row("Builders in parallel","Which AIs may build at the same time. Claude plans and reviews; it does not build in parallel.",
+       ["codex","copilot","opencode"].map(p=>`<label><input type="checkbox" id="pw_${p}"${((e.parallel||{}).workers||[]).includes(p)?" checked":""}> ${p}</label>`).join("")),true)
+   +sec("backups","Backups and limits","what happens when an AI is busy or running out",
+     row("Builder backups","Used when the builder is out of usage or close to it.",["copilot","opencode","codex"].map(f=>`<label><input type="checkbox" id="fb_${f}"${e.fallbackBuilders.includes(f)?" checked":""}> ${f}</label>`).join(""))
+     +backups("dispatcher","Dispatcher backups","Take over picking tasks, in the order shown.")
+     +backups("reviewer","Reviewer backups","Take over reviewing, in the order shown.")
+     +row("Backup calls per day","The most calls the backups make in a day, across all jobs.",`<select id="fbmax" aria-label="Most backup calls per day">${nums(N,e.fallbackMaxPerDay)}</select>`)
+     +row("Switch before the limit","When Claude or Codex reports this much of a usage limit used, the other AIs go first.",`<select id="nearlimit" aria-label="Switch to the next AI at this share of its usage limit">${nearOptions}</select>`)
+     +row("Backup models","What the Copilot and OpenCode backups use.",`<label>Copilot <select id="fm_copilot" aria-label="Copilot backup model">${selOpts(CAT.copilot.models,fm.copilot)}</select></label><label>OpenCode <select id="fm_opencode" aria-label="OpenCode backup model">${selOpts(CAT.opencode.models,fm.opencode)}</select></label>`)
+     +row("Only these jobs","Optional, for each AI: the jobs it may take (dispatcher, builder, reviewer, cleaner), separated by spaces. Empty means any. It is your decision, not something the relay measured.",
+       provs.map(p=>`<label>${esc(p)} <input data-limit-roles="${esc(p)}" value="${esc((((e.providerLimits||{})[p]||{}).allowedRoles||[]).join(" "))}" placeholder="any" style="width:140px"></label>`).join("")),true)
+   +sec("fail","When something goes wrong","fixing, retrying and giving up",
+     row("Automatic fixes","When the tests fail after a build, the builder gets the failing lines and fixes them, up to this many times, before the relay stops. 0 turns it off.",`<select id="maxrepairs" aria-label="Automatic fix attempts">${nums([0,1,2,3,4,5],e.maxRepairs??2)}</select>`)
+     +row("Reviews per task","How many reviews one task gets before it comes to you, even if it keeps making progress.",`<select id="maxrounds" aria-label="Reviews per task">${nums([2,3,4,6,8,10,12],e.maxTaskRounds??6)}</select>`)
+     +row("Rounds without progress","Rounds in a row with no new commit before the relay stops.",`<select id="maxstalls" aria-label="Rounds without progress">${nums([1,2,3,4,5,8,10],e.maxStalls??3)}</select>`)
+     +row("When an AI is out of usage","How long to wait before trying again, when the AI does not say when its limit resets.",`<select id="waitlimit" aria-label="Minutes to wait">${nums([5,10,15,30,60,120,240,480],e.waitOnLimitMinutes??30,mins)}</select>`)
+     +Object.entries(lim).map(([key,value])=>{const [name,help]=limitInfo[key]||[key,""];return row(name,help,`<input type="number" min="1" max="86400" data-limit="${esc(key)}" value="${esc(value)}" aria-label="${esc(name)}" style="width:110px">`)}).join(""),true)
+   +sec("perm","Permissions","when an AI asks before it touches something",
+     row("Who answers","When an AI asks for permission, you decide with Accept / Deny buttons, or an AI judge decides.",`<label><input type="radio" name="apmode" value="ask"${(e.approvals||{}).mode!=="auto"?" checked":""}> I decide (Accept / Deny buttons)</label><label><input type="radio" name="apmode" value="auto"${(e.approvals||{}).mode==="auto"?" checked":""}> An AI judge decides</label>`)
+     +row("The judge","Which AI judges, and with which model, when it decides.",`<select id="p_judge" aria-label="Judge AI">${optList(["reviewer",...provs],((e.approvals||{}).judge||{}).provider||"reviewer")}</select><select id="m_judge" aria-label="Judge model"></select><select id="e_judge" aria-label="Judge reasoning"></select>`,"judgerow")
+     +row("Secrets and uploads","Leave this off unless you accept the risk: when it is off, Relay always asks you first. The judge says approve, deny, or ask when only you can know; everything it decides is listed under Recent permission decisions.",`<label><input type="checkbox" id="ap_secrets"${(e.approvals||{}).autoSecrets?" checked":""}> Let the judge decide about secret-looking files and uploads too</label>`),false)
+   +sec("adv","Advanced","what each AI may use, and what runs while waiting",
+     row("What each AI may use","Declare only capabilities you have verified for each tool (for example repository, shell, notion). Add required capabilities with a REQUIRES: line in a task, or requiredCapabilities in relay.project.json. A connector is not assumed to transfer between AIs.",
+       provs.map(p=>`<label>${esc(p)} <input data-capabilities="${esc(p)}" value="${esc(((e.capabilities||{})[p]||[]).join(", "))}" placeholder="repository, shell, notion" style="width:190px"></label>`).join(""))
+     +row("While every AI is out of usage","These run without an AI while the relay waits.",[["backend","Java backend tests"],["digest","Review digest"]].map(([k,l])=>`<label><input type="checkbox" id="ic_${k}"${(e.idleChores||[]).includes(k)?" checked":""}> ${l}</label>`).join("")),false);
+  document.querySelectorAll("[name=wmode]").forEach(radio=>{radio.oninput=ev=>ev.stopPropagation();radio.onchange=async ev=>{ev.stopPropagation();const j=await post("/api/settings/mode",{mode:radio.value}).catch(()=>({saved:false,errors:["Could not reach the app."]}));
+    $("#wmodemsg").textContent=j.saved?"Saved.":(j.errors||[]).join(" ");$("#wmodemsg").className="small "+(j.saved?"ok":"bad");
+    if(!j.saved){const back=document.querySelector('[name=wmode][value="'+(e.mode==="parallel"?"parallel":"serial")+'"]');if(back)back.checked=true}}});
+  buildSetTabs();
   const jd=(e.approvals||{}).judge||{};fillRole("judge",jd.model&&jd.model!=="auto"?jd.model:"",jd.effort&&jd.effort!=="auto"?jd.effort:"");$("#p_judge").onchange=()=>fillRole("judge","","");$("#m_judge").onchange=()=>fillRole("judge",$("#m_judge").value,$("#e_judge").value);
   const jr=()=>{$("#judgerow").style.opacity=document.querySelector("[name=apmode]:checked").value==="auto"?1:.45};document.querySelectorAll("[name=apmode]").forEach(r=>r.onchange=jr);jr();
   ROLES.forEach(([r])=>{const v=e.roles[r]||{provider:"none"};fillRole(r,v.model||(r==="builder"?"auto":""),v.effort||(r==="builder"?"auto":""));
@@ -1259,6 +1308,34 @@ async function loadSettings(){
     if(r.saved)loadSettings()});
   $("#setnote").textContent="Backups run in the order shown. "+(e.solo?"Solo mode is on, so the same AI may review what it built.":"Review skips any model used to build the current round.")+" The daily cap covers backup calls across all roles.";
   if(!catalog)$("#setmsg").insertAdjacentHTML("beforeend",'<div class="warnc">Model discovery timed out. Current settings are available; Reload retries discovery.</div>')}
+/* One tab at a time instead of one long page: the settings sections, Roles, AI tools and sign-ins, Phones, and Project access when it applies. The tab you left stays selected. */
+function buildSetTabs(){
+  const bar=$("#settabs");if(!bar||!$("#setform"))return;
+  const own=[...document.querySelectorAll("#setform .setpanel")].map(el=>({id:el.id,el,label:el.dataset.label,inCard:true}));
+  if(!own.length)return;                    // the settings are still loading: loadSettings builds the strip when they are there
+  const toolsCard=$("#dashtools")&&$("#dashtools").closest(".card");if(toolsCard&&!toolsCard.id)toolsCard.id="toolscard";
+  const access=$("#project-access"),extra=[];
+  if(access&&access.dataset.available==="1")extra.push({id:"project-access",el:access,label:"Project access"});
+  extra.push({id:"rolebox",el:$("#rolebox"),label:"Roles",inCard:true,noBar:true},{id:"toolscard",el:toolsCard,label:"AI tools & sign-ins"},{id:"phonecard",el:$("#phonecard"),label:"Phones"});
+  const tabs=[...own,...extra].filter(t=>t.el);if(!tabs.length)return;
+  tabs.forEach(t=>{t.el.setAttribute("role","tabpanel");t.el.setAttribute("aria-labelledby","tab-"+t.id)});
+  const short={"sec-who":"Who does the work","sec-mode":"How it runs","sec-backups":"Backups & limits","sec-fail":"When things go wrong","sec-perm":"Permissions","sec-adv":"Advanced"};
+  let cur=null;try{cur=sessionStorage.getItem("settab")}catch{}
+  if(!tabs.some(t=>t.id===cur))cur=tabs[0].id;
+  const show=id=>{cur=id;try{sessionStorage.setItem("settab",id)}catch{}
+    tabs.forEach(t=>{t.el.hidden=t.id!==id;if(t.id==="rolebox"&&t.id===id)t.el.open=true});
+    const t=tabs.find(x=>x.id===id),card=$("#setcard");if(card)card.hidden=!t.inCard;
+    const sb=card&&card.querySelector(".setbar");if(sb)sb.hidden=!!t.noBar;               // Roles have their own save buttons
+    bar.querySelectorAll("button").forEach(b=>{const on=b.dataset.t===id;b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1});
+    const on=bar.querySelector('[aria-selected="true"]');if(on&&bar.scrollWidth>bar.clientWidth)bar.scrollLeft=Math.max(0,on.offsetLeft-24)};   // on a phone the strip scrolls: keep the chosen tab in view
+  const hadFocus=bar.contains(document.activeElement)?document.activeElement.dataset.t:null;       // a refresh rebuilds the strip: do not drop the keyboard focus
+  bar.replaceChildren(...tabs.map(t=>{const b=document.createElement("button");b.type="button";b.setAttribute("role","tab");b.dataset.t=t.id;b.id="tab-"+t.id;
+    b.textContent=short[t.id]||t.label;b.setAttribute("aria-controls",t.id);b.onclick=()=>show(t.id);return b}));
+  bar.onkeydown=ev=>{const i=tabs.findIndex(t=>t.id===cur);let n=-1;
+    if(ev.key==="ArrowRight")n=(i+1)%tabs.length;else if(ev.key==="ArrowLeft")n=(i-1+tabs.length)%tabs.length;else if(ev.key==="Home")n=0;else if(ev.key==="End")n=tabs.length-1;
+    if(n>=0){ev.preventDefault();show(tabs[n].id);bar.querySelector('[data-t="'+tabs[n].id+'"]').focus()}};
+  show(cur);
+  if(hadFocus){const back=bar.querySelector('[data-t="'+hadFocus+'"]');if(back)back.focus()}}
 async function saveSettings(){
   const roles={};
   for(const [r] of ROLES){const prov=$("#p_"+r).value;const o={provider:prov};if(prov!=="none"){const m=$("#m_"+r).value.trim(),ef=$("#e_"+r).disabled?"":$("#e_"+r).value.trim();if(m)o.model=m;if(ef)o.effort=ef;
@@ -1268,7 +1345,9 @@ async function saveSettings(){
   const body={providerLimits,roles,fallbackBuilders:["copilot","opencode","codex"].filter(f=>$("#fb_"+f).checked),fallbackRoles,fallbackMaxPerDay:parseInt($("#fbmax").value||"10",10),nearLimit:parseFloat($("#nearlimit").value||"0.9"),idleChores:["backend","digest"].filter(k=>$("#ic_"+k).checked)};
   body.capabilities=Object.fromEntries(Array.from(document.querySelectorAll("[data-capabilities]")).map(input=>[input.dataset.capabilities,input.value.split(/[\s,]+/).filter(Boolean)]));
   body.limits=Object.fromEntries(Array.from(document.querySelectorAll("[data-limit]")).map(input=>[input.dataset.limit,Number(input.value)]));
-  body.models=Object.assign({},(SET.file&&SET.file.models)||{},{copilot:$("#fm_copilot").value,opencode:$("#fm_opencode").value});
+  body.models=Object.assign({},(SET.file&&SET.file.models)||{},{copilot:$("#fm_copilot").value,opencode:$("#fm_opencode").value,advisor:$("#fm_advisor").value});
+  body.parallel={workers:["codex","copilot","opencode"].filter(p=>$("#pw_"+p)&&$("#pw_"+p).checked)};
+  body.maxRepairs=parseInt($("#maxrepairs").value,10);body.maxTaskRounds=parseInt($("#maxrounds").value,10);body.maxStalls=parseInt($("#maxstalls").value,10);body.waitOnLimitMinutes=parseInt($("#waitlimit").value,10);
   const jp=$("#p_judge").value;body.approvals={mode:document.querySelector("[name=apmode]:checked").value,autoSecrets:$("#ap_secrets").checked,judge:{provider:jp,model:(jp==="reviewer"||$("#m_judge").disabled)?"auto":($("#m_judge").value||"auto"),effort:(jp==="reviewer"||$("#e_judge").disabled)?"auto":($("#e_judge").value||"auto")}};
   body.solo=!!$("#solo").checked;
   const j=await post("/api/settings",body);

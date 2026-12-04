@@ -45,6 +45,14 @@ cfg_load() {
   local out msgs
   msgs=$(mktemp 2>/dev/null || echo ".relay-settings.err")
   if out=$(python relay-settings.py shell relay.settings.json 2>"$msgs") && [ -n "$out" ]; then eval "$out"; fi
+  # run tunables: only a script that opts in (relay-files.sh sets RELAY_RUN_OPTIONS_FROM_SETTINGS=1 after noting which variables came from the environment) takes them
+  # from the settings file, with no restart; an environment value wins. Any other script that sources this file keeps the values it set itself.
+  if [ "${RELAY_RUN_OPTIONS_FROM_SETTINGS:-}" = 1 ]; then
+    [ -n "${ENV_SET_MAX_REPAIRS:-}" ] || MAX_REPAIRS=${S_MAX_REPAIRS:-2}
+    [ -n "${ENV_SET_MAX_TASK_ROUNDS:-}" ] || MAX_TASK_ROUNDS=${S_MAX_TASK_ROUNDS:-6}
+    [ -n "${ENV_SET_MAX_STALLS:-}" ] || MAX_STALLS=${S_MAX_STALLS:-3}
+    [ -n "${ENV_SET_SLEEP_ON_LIMIT:-}" ] || SLEEP_ON_LIMIT=${S_WAIT_ON_LIMIT:-1800}
+  fi
   if [ "${AGENT_TIMEOUT_OVERRIDE+x}" = x ]; then AGENT_TIMEOUT="${AGENT_TIMEOUT_OVERRIDE:-${S_AGENT_TIMEOUT:-5400}}"; fi
   if [ -s "$msgs" ] && [ "$(cat "$msgs")" != "$LAST_CFG_MSG" ]; then LAST_CFG_MSG=$(cat "$msgs"); while IFS= read -r l; do log "$l"; done < "$msgs"; fi
   [ "$msgs" = ".relay-settings.err" ] || : > "$msgs"

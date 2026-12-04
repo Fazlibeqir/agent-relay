@@ -1139,7 +1139,7 @@ def queue_next(project, task_id):
     return {"ok": True, "queue": ids}
 
 
-def decide_review(project, task_id, revision, action, note=""):
+def decide_review(project, task_id, revision, action, note="", anyway=False):
     runtime = runtime_for(project)
     with runtime.lock():
         state = runtime.state()
@@ -1152,7 +1152,8 @@ def decide_review(project, task_id, revision, action, note=""):
         label = f"Review {review['number']} (build {review['build']})"
         feedback = " ".join((note or "").split())[:1000]
         if action == "approve":
-            if not task_reader().review_clip(project, task_id, state):
+            # the page asks "Approve anyway?" before it sends anyway=True: the owner may decide without a clip tied to this build
+            if not anyway and not task_reader().review_clip(project, task_id, state):
                 return {"ok": False, "error": "The AI has not attached a fresh clip for this review yet. Clip preparation remains automatic work."}
             result = _approve_task(project, task_id, label)
         else:
@@ -1272,7 +1273,7 @@ def owner_requests(project):
     return kept
 
 
-def decide_board_review(project, task_id, revision, kind, note=""):
+def decide_board_review(project, task_id, revision, kind, note="", anyway=False):
     runtime = runtime_for(project)
     with runtime.lock():
         state = runtime.state()
@@ -1285,7 +1286,7 @@ def decide_board_review(project, task_id, revision, kind, note=""):
             review = runtime.require_review(state, task_id, revision)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
-        if kind == "approved" and not task_reader().review_clip(project, task_id, state):
+        if kind == "approved" and not anyway and not task_reader().review_clip(project, task_id, state):
             return {"ok": False, "error": "The AI still needs to attach a fresh clip for this review."}
         result = owner_request(project, kind, task_id, note, review=review)
         if result["ok"]:
