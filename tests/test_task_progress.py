@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -108,6 +109,22 @@ class TaskProgress(unittest.TestCase):
         for field in ("completion", "state", "gates", "gatesDone"):
             self.assertEqual(displayed[field], chosen[field])
 
+    def test_handoff_preserves_feedback_without_reusing_another_tasks_evidence(self):
+        self.task("# T01\n- [x] AUTO: First\n- [ ] AUTO: Repair\n- [ ] HUMAN: Review\n")
+        directory = self.root / ".relay"
+        directory.mkdir()
+        (directory / "state.json").write_text(json.dumps({"task": "T02", "evidence": {"head": "other-build"},
+            "calls": [{"task": "T01", "role": "builder", "provider": "codex", "reportedModel": "model-one"},
+                      {"task": "T02", "role": "builder", "provider": "other-provider"}],
+            "reviews": {"T01": [{"number": 1, "status": "changes requested", "feedback": "Slow the camera down"}]}}))
+        picker.pick(self.root)
+        handoff = json.loads((directory / "handoffs/T01.json").read_text())
+        self.assertIsNone(handoff["testedBuild"])
+        self.assertEqual(handoff["attempts"][0]["reportedModel"], "model-one")
+        self.assertEqual(len(handoff["attempts"]), 1)
+        self.assertEqual(handoff["review"]["feedback"], "Slow the camera down")
+        self.assertIn("Slow the camera down", (self.root / "CURRENT_TASK.md").read_text())
+
     def test_missing_progress_does_not_break_the_custom_review_page(self):
         self.task("# T01 - Review\nImplementation notes without acceptance records.\n")
         (self.root / "relay.sh").touch()
@@ -115,6 +132,15 @@ class TaskProgress(unittest.TestCase):
         page = digest.page(self.root)
         self.assertIn("Progress not reported", page)
         self.assertNotIn("None%", page)
+
+    def test_legacy_custom_review_without_a_clip_remains_automatic_work(self):
+        self.task("# T01\nStatus: In progress | Completion: 50%\n")
+        (self.root / "relay.sh").touch()
+        (self.root / "PLAYTEST_QUEUE.md").write_text("T01 — Camera — Inspect the camera\n", encoding="utf-8")
+        self.assertTrue(appapi.list_tasks(self.root)[0]["capturePending"])
+        queue = appapi.next_tasks(self.root)
+        self.assertEqual(queue["waitingCount"], 0)
+        self.assertEqual(queue["next"][0]["id"], "T01")
 
     def test_automatic_retry_note_is_not_a_human_review_card(self):
         self.task("# T01\n- [ ] AUTO: Repair\n- [ ] HUMAN: Review\n")

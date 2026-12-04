@@ -176,6 +176,11 @@ Continue any existing work on the current task; do not discard edits left by an 
 Read $TASK_FILE (the task and its gates) and, if it exists, $REVIEW_FILE. Fix every issue in $REVIEW_FILE first; otherwise work on the open AUTO gates.
 Keep the task's status, acceptance gates and human-review markers in place when adding implementation notes. A report must not replace the task definition.
 If the task has no measurable acceptance checks, add concrete AUTO checks based on its requirements before implementing them. Never invent a passed check.
+For every task with HUMAN checks, implement an automated workflow clip and add one task line: Review capture: [\"python\", \"ops/capture_review.py\"] (JSON argument array, no shell).
+The command must record the actual task behavior from the current tested build, clean up its child processes and write capture.json under RELAY_REVIEW_OUTPUT.
+Its JSON fields are task, build, revision (copy RELAY_REVIEW_TASK, RELAY_REVIEW_BUILD, RELAY_REVIEW_REVISION), path (MP4/WebM relative to that output directory), and note (what to judge).
+Use the project's recorder or browser tooling, real application audio when available, no Windows narration, and ffprobe for validation. Keep clips under 180 seconds and 45 MB.
+If AUTO checks are already complete but a clip is missing, continue the capture work. Do not ask the owner to record or upload a video, and never tick HUMAN checks.
 For each open AUTO gate, add or extend automated tests so that the command named in the gate proves it, and make sure the project's single test command
 ($TEST_CMD) runs them. Run that command yourself before you finish and fix every failure.
 COMMITTING: do NOT run git add or git commit. When your work and its tests are done, write the file $COMMIT_FILE in the repo root:
@@ -315,14 +320,16 @@ Then decide:
   - Automatic work remains, including after $MAX_TASK_ROUNDS rounds or N=3: keep $TASK_FILE and concrete repair steps in $REVIEW_FILE so the next builder continues it.
     Do not park automatic failures in the human queue. The runtime's call, time, failure and provider-usage budgets still bound retries; do not bypass them.
   - All AUTO gates pass and only HUMAN gates remain: append '<task id> — <name> — <exactly what the person should try and what to judge>' to $QUEUE_FILE and delete $TASK_FILE and $REVIEW_FILE.
-  - For a visual HUMAN gate, capture a fresh screenshot or clip from the tested build if the project's tooling supports it. Keep the capture under .relay/captures and attach it with:
+  - For HUMAN gates, verify the builder's automated Review capture command demonstrates the task. Relay runs it after this review and validates the clip before asking the person to review it.
+    You may also attach fresh task footage from this tested build with:
     python relay-runtime.py --build $(git rev-parse HEAD) artifact <task-id> <repository-relative-file> <short-note>
-    Attach only footage you verified came from that build. If you cannot capture it, give the person concrete playthrough steps in the queue entry.
+    Attach only footage you verified came from that build. Missing footage is automatic work, not a request for the owner to record it. Leave concrete capture repairs for the builder.
 $HOUSE_RULES" || { relay_runtime restore; relay_runtime event blocked "Review failed; task restored for retry"; log "reviewer failed: keeping the current task for a retry"; return 1; }
   relay_runtime guard "$TEST_CMD" || { log "review evidence rejected; task retained"; return 1; }
   restored=$(python relay-pick.py guard "$task_path" "$backup" 2>/dev/null)
   [ -z "$restored" ] || log "the reviewer ticked a HUMAN gate — put back: $(tr '\n' ' ' <<<"$restored")"
   rm -f "$backup" 2>/dev/null
+  python relay-capture.py "$(basename "$task_path" .md)" >> "$LOG" 2>&1 || log "$task: automated clip needs repair; task stays in the automatic queue"
   commit_state "review $task"
   log "round $round — review done: $(git log -1 --format=%s)"
   relay_runtime checkpoint idle "$task" "$TEST_CMD" || return 1

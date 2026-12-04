@@ -1,4 +1,4 @@
-import hashlib, html, pathlib, re, subprocess
+import hashlib, html, json, pathlib, re, subprocess
 from urllib.parse import urlencode
 
 import appapi
@@ -38,7 +38,9 @@ def _commits(project, tid):
 
 
 def active_review(runtime, state, task, history):
-    if not history or history[-1]["status"] != "pending" or task["state"] != "owner":
+    if not history or history[-1]["status"] != "pending" or task["state"] == "done":
+        return None
+    if task["state"] != "owner" and appapi.relay_script(runtime.root) != "relay.sh":
         return None
     try:
         return runtime.require_review(state, task["id"], history[-1]["id"])
@@ -105,16 +107,39 @@ def _idle(project):
     return [p.read_text(encoding="utf-8", errors="replace").strip() for p in sorted(pathlib.Path(project).glob("relay-idle-*.result"))]
 
 
+def version(project):
+    state = appapi.task_reader().runtime_state(project)
+    files = []
+    for path in (pathlib.Path(project) / "tasks").glob("T*.md"):
+        try:
+            stat = path.stat()
+            files.append((path.name, stat.st_mtime_ns, stat.st_size))
+        except OSError: pass
+    for items in state.get("artifacts", {}).values():
+        for item in items:
+            path = pathlib.Path(project) / item["path"]
+            try:
+                path.resolve().relative_to(pathlib.Path(project).resolve())
+                stat = path.stat()
+                files.append((item["path"], stat.st_mtime_ns, stat.st_size))
+            except (OSError, ValueError): files.append((item["path"], None, None))
+    value = {"reviews": state.get("reviews", {}), "artifacts": state.get("artifacts", {}), "tasks": sorted(files)}
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
 def page(project):
+    revision = version(project)
     esc = lambda s: html.escape(str(s or ""))
     its = items(project); mode = appapi.relay_script(project)
     name = pathlib.Path(project).name
     cards = []
+    review_state = appapi.task_reader().runtime_state(project)
     for k in its:
         review = k["review"]
         attributes = (' data-revision="%s" data-build="%s"' % (esc(review["id"]), esc(review["build"]))) if review else ""
-        actions_allowed = bool(review) or (mode == "relay.sh" and not k["history"])
-        if review: badge = '<span class="b warn">Needs human sign-off</span>'
+        ready = bool(review and appapi.task_reader().review_clip(project, k["id"], review_state))
+        actions_allowed = ready
+        if review: badge = '<span class="b warn">%s</span>' % ("Needs human sign-off" if ready else "AI preparing clip")
         elif k["approved"]: badge = '<span class="b ok">approved by you</span>'
         elif k["fix"]: badge = '<span class="b warn">fix requested</span>'
         elif mode == "relay.sh": badge = '<span class="b warn">waiting for you</span>'
@@ -123,30 +148,18 @@ def page(project):
         commits = "".join('<div class="s m"><code>%s</code> %s %s</div>' % (esc(c[0]), esc(c[1]), esc(c[2])) for c in k["commits"]) or '<div class="s m">no commits found for this task</div>'
         summ = ('<details><summary>What the AI did and proved</summary><p>%s</p></details>' % esc(k["summary"])) if k["summary"] else ""
         attachments = artifact_links(k["id"], k["artifacts"], esc)
-        if actions_allowed:
-            attachments += '<label class="s" for="artifact-%s">Repository-relative screenshot, video or build path</label><div class="acts"><input id="artifact-%s" data-artifact-path="%s" placeholder="captures/example.png"><button data-attach="%s">Attach file</button></div>' % (esc(k["id"]), esc(k["id"]), esc(k["id"]), esc(k["id"]))
         clips = []
         for item in k["artifacts"]:
             url = "/api/artifact?" + urlencode({"task": k["id"], "path": item["path"]})
             suffix = pathlib.Path(item["path"]).suffix.lower()
-            if review and suffix in (".png", ".jpg", ".jpeg", ".webp"):
-                clips.append('<figure><a href="%s"><img loading="lazy" src="%s" alt="%s"></a></figure>' %
-                             (esc(url), esc(url), esc(item.get("note") or "Screenshot of the review build")))
             if suffix not in (".webm", ".mp4"): continue
             media = item.get("media", {})
             caption = (item.get("note") or "Workflow clip") + " · attached to commit " + item["head"][:8]
             if media.get("projectCommitAtStart"): caption += " · project commit at recording start: " + media["projectCommitAtStart"][:8]
             if media.get("taskChangedDuringCapture"): caption += " · task changed during capture: compare with the current checks"
-            clips.append('<figure><video controls preload="metadata" src="%s"></video><figcaption>%s</figcaption><a href="%s" target="_blank" rel="noopener">Open or download clip</a></figure>' % (esc(url), esc(caption), esc(url)))
-        recording = '''<section class="capture" data-capture-task="%(task)s"><h3>Show the workflow</h3>
-<p class="s m">Choose an app or window, show the steps, then stop and attach the clip. Screen recordings have no audio and stop after 3 minutes or near 45 MB. Clips stay in this project.</p>
-<label class="s" for="clip-note-%(task)s">What should the reviewer look for?</label><input id="clip-note-%(task)s" data-clip-note maxlength="300" placeholder="Steps, expected result, or the issue to inspect">
-<div class="acts"><button data-record>Record workflow</button><button data-stop disabled>Stop &amp; attach</button><button data-retry hidden>Retry save</button><a data-download-clip hidden>Download unsaved clip</a><span class="s m" data-capture-timer aria-live="off"></span></div>
-<label class="s upload" for="clip-upload-%(task)s">Or upload an existing WebM / MP4 clip (up to 45 MB)</label><input type="file" id="clip-upload-%(task)s" data-clip-upload accept="video/webm,video/mp4,.webm,.mp4">
-<p class="s m" data-capture-status role="status" aria-live="polite">Recording starts after you choose what to share. Saving a clip does not approve the task.</p>
-</section><div data-clips="%(task)s">%(clips)s</div>''' % {"task": esc(k["id"]), "clips": "".join(clips)}
-        if not actions_allowed:
-            recording = '<div>%s</div>' % "".join(clips)
+            if media.get("hasAudio") is False: caption += " · no audio track"
+            clips.append('<figure><video controls playsinline preload="metadata" src="%s"></video><figcaption>%s</figcaption><a href="%s" target="_blank" rel="noopener">Open or download clip</a></figure>' % (esc(url), esc(caption), esc(url)))
+        recording = '<div data-clips="%s">%s</div>' % (esc(k["id"]), "".join(clips))
         history = "".join('<details><summary>Review %d · %s · build %s</summary><p>%s</p>%s%s</details>' %
                           (old["number"], esc(old["status"]), esc(old["build"][:12]), esc(old["toTry"]),
                            '<p><b>Feedback</b> %s</p>' % esc(old["feedback"]) if old.get("feedback") else "",
@@ -154,13 +167,12 @@ def page(project):
                           for old in reversed(k["history"]))
         title = esc(k["title"]) + (" · Review %d" % review["number"] if review else "")
         build = '<p class="s m">Build <code title="%s">%s</code></p>' % (esc(review["build"]), esc(review["build"][:12])) if review else ""
-        play = '<p data-playthrough><b>Playthrough needed</b></p>' if review and not clips else ""
+        reason = review.get("capture", {}).get("reason", "The AI still needs to prepare footage of this task from its tested build.") if review else "The AI needs to retest this task and prepare a clip tied to its review build."
+        play = '<div class="try" role="status"><b>AI clip pending</b><p>%s</p><p>You do not need to record or upload anything.</p></div>' % esc(reason) if not ready and not k["approved"] else ""
         if not review and mode == "relay-files.sh" and k["state"] == "owner":
-            play = '<p class="s m">This task needs a fresh review tied to a tested build.</p>'
+            play += '<p class="s m">This task needs a fresh review tied to a tested build.</p>'
         actions = ('<div class="acts"><button class="go" data-a="approve" data-t="%s">Looks good</button>'
                    '<button data-a="changes" data-t="%s">Needs changes…</button></div>' % (esc(k["id"]), esc(k["id"]))) if actions_allowed else ""
-        if play and not review and mode == "relay-files.sh":
-            actions = '<button data-refresh-review="%s">Request a fresh review</button>' % esc(k["id"])
         try_ = ('<div class="try"><div class="h">What to try</div>%s</div>' % _points(k["toTry"], esc)) if k["toTry"] else ""
         percent = k["completion"]
         if percent is None:
@@ -170,13 +182,14 @@ def page(project):
             progress = f'<div class="bar"><i style="width:{percent:g}%"></i></div><div class="s m">{percent:g}% done{checks}</div>'
         cards.append(
             '<div class="card" id="c-%(id)s"%(attrs)s><div class="top"><div><span class="id">%(id)s</span> <span class="t">%(title)s</span></div>%(badge)s</div>'
-            '%(build)s%(play)s%(progress)s%(try_)s%(summ)s'
-            '<div class="h" style="margin-top:10px">What to check</div><ul>%(gates)s</ul>%(recording)s<details><summary>Latest work on it</summary>%(commits)s</details><details><summary>Files to review</summary>%(attachments)s</details>'
+            '%(build)s%(recording)s%(play)s%(try_)s%(progress)s'
+            '<details><summary>Checks and technical notes</summary><ul>%(gates)s</ul>%(summ)s%(commits)s%(attachments)s</details>'
             '%(actions)s%(history)s</div>'
             % {"id": esc(k["id"]), "title": title, "badge": badge, "attrs": attributes, "build": build, "play": play,
                "progress": progress, "try_": try_, "summ": summ, "gates": gates,
                "commits": commits, "attachments": attachments, "recording": recording, "actions": actions, "history": history})
-    waiting = sum(bool(k["review"]) or (mode == "relay.sh" and not k["history"] and not k["approved"]) for k in its)
+    waiting = sum(bool(appapi.task_reader().review_clip(project, k["id"], review_state)) for k in its)
+    pending_clips = sum(k["state"] != "done" and not k["approved"] and not appapi.task_reader().review_clip(project, k["id"], review_state) for k in its)
     idle = "".join("<li>%s</li>" % esc(x) for x in _idle(project))
     how = ("Your buttons are written to <code>OWNER-REQUESTS.md</code> for the relay's dispatcher to read. <b>Looks good</b> records your approval; the <i>Human signed off</i> box in the board is still yours to tick. "
            "<b>Needs changes</b> is your feedback: the task stays open until you approve it.") if mode == "relay.sh" else \
@@ -197,12 +210,12 @@ ul{margin:4px 0 8px 18px;padding:0}li{margin:2px 0}details{margin:6px 0}summary{
 .acts{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}button{font:inherit;padding:7px 16px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}.go{background:var(--ok);color:#fff;border-color:var(--ok)}
 button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
 .capture{border-top:1px solid var(--line);margin-top:14px;padding-top:10px}.capture h3{font-size:16px;margin:0}.capture p{margin:6px 0}.capture input{width:100%%;min-width:0;font:inherit;padding:7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}.upload{display:block;margin-top:10px}figure{margin:14px 0}video{display:block;width:100%%;max-height:480px;background:#000}figure img{display:block;max-width:100%%;max-height:480px}figcaption{font-size:12px;color:var(--mute);overflow-wrap:anywhere}a[hidden],button[hidden]{display:none}
-</style><main data-review-project="%(projectid)s" data-max-clip-bytes="%(maxbytes)d" data-max-clip-seconds="%(maxseconds)d">
+</style><main data-review-version="%(version)s" data-review-project="%(projectid)s" data-max-clip-bytes="%(maxbytes)d" data-max-clip-seconds="%(maxseconds)d">
 <div class="s"><a href="/">&larr; Back to Agent Relay</a></div>
 <h1>Review: %(name)s</h1>
-<div class="m">%(n)d task%(s)s waiting for your check</div>
+<div class="m">%(n)d task%(s)s waiting for your check · %(pending)d awaiting AI clips</div>
 <p class="s m">%(tasksource)s</p>
-<div class="intro">Try the change or watch the attached clip. %(how)s</div>
+<div class="intro">Watch the AI’s clip, then approve it or say what should change. Clips stay tied to the build and review shown here. %(how)s</div>
 %(cards)s%(empty)s
 %(idle)s
 </main><script src="/dialogs.js"></script><script>
@@ -225,10 +238,16 @@ document.querySelectorAll("button[data-a]").forEach(b=>b.onclick=async()=>{const
     r=await post("/api/task/changes",{task:t,note,revision})
   }
   if(!r.ok){RelayDialog.show(r.error||"Could not save the review decision",true);return}location.reload()});
-document.querySelectorAll("[data-refresh-review]").forEach(b=>b.onclick=async()=>{
-  const r=await post("/api/task/feedback",{task:b.dataset.refreshReview,note:"Run the checks and queue a review tied to the tested build."});
-  if(!r.ok){RelayDialog.show(r.error||"Could not request a review",true);return}location.reload()
-});
-</script><script src="/review.js" defer></script>""" % {"name": esc(name), "n": waiting, "s": "" if waiting == 1 else "s", "how": how, "cards": "".join(cards), "projectid": hashlib.sha256(str(pathlib.Path(project).resolve()).encode()).hexdigest(), "maxbytes": reviewmedia.MAX_CLIP_BYTES, "maxseconds": reviewmedia.MAX_CAPTURE_SECONDS, "tasksource": "Custom project workflow with local task snapshots. External board access depends on its configured integration." if mode == "relay.sh" else "Tasks and reviews are stored in this project. No Notion account is needed.",
+const reviewRoot=document.querySelector('main'),savedKey='review-view-'+reviewRoot.dataset.reviewProject;
+try{const saved=JSON.parse(sessionStorage.getItem(savedKey)||'null');if(saved){saved.open.forEach(id=>{const d=document.querySelectorAll('details')[id];if(d)d.open=true});requestAnimationFrame(()=>scrollTo(0,saved.top));sessionStorage.removeItem(savedKey)}}catch{}
+let checkingReviews=false;
+setInterval(async()=>{
+  if(checkingReviews||document.hidden||document.querySelector('dialog[open]')||[...document.querySelectorAll('video')].some(v=>!v.ended&&(!v.paused||v.currentTime>0)))return;
+  checkingReviews=true;
+  try{const response=await fetch('/api/reviews/status');if(!response.ok)return;const state=await response.json();
+    if(state.version!==reviewRoot.dataset.reviewVersion){sessionStorage.setItem(savedKey,JSON.stringify({top:scrollY,open:[...document.querySelectorAll('details')].flatMap((d,i)=>d.open?[i]:[])}));location.reload()}
+  }catch{}finally{checkingReviews=false}
+},3000);
+</script><script src="/review.js" defer></script>""" % {"name": esc(name), "version": revision, "n": waiting, "pending": pending_clips, "s": "" if waiting == 1 else "s", "how": how, "cards": "".join(cards), "projectid": hashlib.sha256(str(pathlib.Path(project).resolve()).encode()).hexdigest(), "maxbytes": reviewmedia.MAX_CLIP_BYTES, "maxseconds": reviewmedia.MAX_CAPTURE_SECONDS, "tasksource": "Custom project workflow with local task snapshots. External board access depends on its configured integration." if mode == "relay.sh" else "Tasks and reviews are stored in this project. No Notion account is needed.",
                 "empty": '<div class="intro">Nothing is waiting for you right now.</div>' if not its else "",
                 "idle": ('<div class="intro"><div class="h">Checks the relay ran while it waited</div><ul>%s</ul></div>' % idle) if idle else ""}

@@ -1,0 +1,166 @@
+diff --git a/relay-parallel-notion.sh b/relay-parallel-notion.sh
+index 8b023e6..2072d9b 100644
+--- a/relay-parallel-notion.sh
++++ b/relay-parallel-notion.sh
+@@ -89,7 +89,7 @@ PARALLEL ROUND. $DISPATCH_INTRO
+ Several builders (AIs) can work at the same time, each on a DIFFERENT task, each in its own copy of the repository. Builders you may use, at most one task each: ${workers// /, }.
+ Go through the open tasks in numeric order and keep every task that meets ALL of these conditions (the same selection rules as for a single task):
+ $DISPATCH_CRITERIA
+-From the tasks that qualify choose between 2 and $n (fewer, even just one, when fewer qualify; prefer the lowest numeric Task IDs, and fewer lanes when unsure) that can be built at the same time without getting in each other's way:
++From the tasks that qualify choose between 2 and $n (fewer, even just one, when fewer qualify; owner DO NEXT first, then unfinished started tasks and .relay/lane-continue before untouched tasks, then numeric Task ID) that can be built at the same time without getting in each other's way. Include the first eligible continuation; if its files conflict, use one lane:
+   - they must not edit the same code or depend on each other's results (read the pages and the repo's tasks/<Task ID>.md when the titles are not enough). Both appending to
+     docs/PROGRESS.md, docs/PENDING-APPROVALS.md or the test lists in ops/run-checks.ps1 / ops/run-checks.sh is fine: the relay merges those;
+   - neither may wait on the other's gates, and no chosen task may wait on an owner decision that is still unanswered (a numeric one the OWNER DELEGATION covers is fine);
+@@ -189,7 +189,7 @@ existing lines: append your note. Your files are merged with the other builders'
+   exit "$rc"
+ }
+ 
+-par_failed() {  # par_failed <id> <why>: count a failed attempt; the second one parks the task for the owner so the rounds can go on
++par_failed() {  # repeated parallel failures go to serial repair
+   local id=$1 why=$2 f n title
+   mkdir -p .relay/lane-fails; f=".relay/lane-fails/$id"
+   n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
+@@ -197,9 +197,10 @@ par_failed() {  # par_failed <id> <why>: count a failed attempt; the second one
+   need_full
+   if [ "$n" -ge 2 ]; then
+     title=$(sed -n 2p "$PAR_TASK_DIR/$id.md" 2>/dev/null | tr -d '\r')
+-    printf '%s — NEEDS OWNER: parallel build failed twice (%s)\n' "${title:-$id}" "$why" >> "$QUEUE_FILE"
+-    rm -f "$f" ".relay/lane-continue/$id" ".relay/lane-feedback/$id.md"
+-    commit_state "parked $id"
++    printf '%s — AUTO RETRY: serial repair after parallel build failed twice (%s)\n' "${title:-$id}" "$why" >> "$QUEUE_FILE"
++    mkdir -p .relay/serial-retry
++    cp "$PAR_TASK_DIR/$id.md" ".relay/serial-retry/$id.md"
++    commit_state "serial retry $id"
+   fi
+ }
+ 
+@@ -284,12 +285,30 @@ par_integrate() {  # par_integrate <id> <provider> <dir> <branch> <rc>: merge, t
+     par_return "$id"
+   else
+     emit_task_closed
+-    rm -f ".relay/lane-feedback/$id.md" ".relay/lane-continue/$id" ".relay/lane-fails/$id"
++    if [ -s "$TASK_FILE" ]; then
++      mkdir -p .relay/serial-retry
++      cp "$TASK_FILE" ".relay/serial-retry/$id.md"
++      cp "$REVIEW_FILE" ".relay/lane-feedback/$id.md"
++      touch ".relay/lane-continue/$id"
++      par_return "$id"
++    else
++      rm -f ".relay/lane-feedback/$id.md" ".relay/lane-continue/$id" ".relay/lane-fails/$id"
++    fi
+   fi
+   return 0
+ }
+ 
+ parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller then runs a normal round), 2 when the dispatcher failed
++  local retry retry_id
++  retry=$(find .relay/serial-retry -maxdepth 1 -name 'T*.md' 2>/dev/null | sort -V | head -n 1)
++  if [ -n "$retry" ]; then
++    retry_id=$(basename "$retry" .md)
++    cp "$retry" "$TASK_FILE" || return 1
++    if [ -f ".relay/lane-feedback/$retry_id.md" ]; then cp ".relay/lane-feedback/$retry_id.md" "$REVIEW_FILE"; fi
++    rm -f "$retry"
++    log "round $round — continuing $retry_id in serial before new parallel work"
++    return 1
++  fi
+   local workers lanes=() line id prov dir branch i merged=0 plan_rc pids=() ids=() provs=() dirs=() branches=() rcs=() t0
+   workers=$(par_workers)
+   set -- $workers
+diff --git a/relay.sh b/relay.sh
+index ae30506..4dc3596 100755
+--- a/relay.sh
++++ b/relay.sh
+@@ -120,10 +120,14 @@ source ./relay-lib.sh
+ [ -f ./relay-parallel-notion.sh ] && source ./relay-parallel-notion.sh
+ 
+ commit_state() {  # keep the tracked loop files committed so the runtime-diff guard and git history stay clean
+-  local f paths=()
++  local f ident="${task:-}" paths=()
+   for f in "$TASK_FILE" "$REVIEW_FILE" "$QUEUE_FILE"; do
+     if [ -e "$f" ] || git ls-files --error-unmatch "$f" >/dev/null 2>&1; then git add -A -- "$f"; paths+=("$f"); fi
+   done
++  ident=${ident%% *}
++  if [[ "$1" == review\ * && "$ident" =~ ^T[0-9]+[a-z]?$ ]] && [ -f "tasks/$ident.md" ]; then
++    git add -- "tasks/$ident.md"; paths+=("tasks/$ident.md")
++  fi
+   [ "${#paths[@]}" -gt 0 ] || return 0
+   git diff --cached --quiet -- "${paths[@]}" ||
+     git commit -q -m "relay: loop state — $1" -- "${paths[@]}"
+@@ -341,10 +345,10 @@ DISPATCH_CRITERIA="  - has $P_STATUS $S_NEW or $S_PROGRESS (not $S_DONE),
+   - is not in: $SKIP_TASKS, and its page does not say another session is working on it NOW. A local branch or an older
+     branch name alone is not a reason to skip: check 'git branch --contains' / 'git log' — work already merged into
+     $BRANCH is available here,
+-  - is not already listed in $QUEUE_FILE as waiting only for HUMAN gates or NEEDS OWNER, EXCEPT a NEEDS OWNER entry whose
++  - is not already listed in $QUEUE_FILE as waiting only for HUMAN gates WITH a valid build-bound clip, or a genuine NEEDS OWNER decision. Missing clips and automatic test/build failures remain automatic work. EXCEPT a NEEDS OWNER entry whose
+     reasons are only numeric decisions the OWNER DELEGATION now covers: such a task may be picked again; then remove its
+     line from $QUEUE_FILE,
+-  - has at least one unticked AUTO gate that can be completed now given its Dependencies
++  - has at least one unticked AUTO gate, including a missing automated review clip, that can be completed now given its Dependencies
+     (a dependency that is not Done is fine only if the gate does not rely on it),
+   - that AUTO gate can be proved by a test the relay actually runs (see TESTS THE RELAY RUNS below). Include verification-only
+     gates when required evidence is missing or invalid for this build and the available runner can produce it. Name the
+@@ -362,7 +366,7 @@ DISPATCH_SNAPSHOT="  line 1: the page URL
+   line 3: 'RECOMMENDED_AI: ' followed by the page's 'Recommended AI' property copied EXACTLY as written (the relay reads this line to pick Codex's model and reasoning level; never change it)
+   then: the objective, the full gates list marking each as HUMAN or AUTO, the latest progress note,
+   the branch(es)/commits that earlier work lives on, and for each AUTO gate the exact test script(s) (game/tests/...) that will prove it."
+-DISPATCH_PROMPT="$DISPATCH_INTRO Choose ONE task, by lowest numeric Task ID, that:
++DISPATCH_PROMPT="$DISPATCH_INTRO Choose ONE eligible task: honor owner DO NEXT first, then continue already-started tasks below 100% before untouched tasks, then use numeric Task ID within each group. A prior builder attempt still counts as started even at 0%. Check .relay/state.json and .relay/lane-continue when local progress is missing. Never bypass an actual dependency or owner-only blocker. The task must meet:
+ $DISPATCH_CRITERIA
+ Overwrite $TASK_FILE with:
+ $DISPATCH_SNAPSHOT
+@@ -423,6 +427,7 @@ Then update the Notion task page using the claude.ai Notion connector (Notion MC
+   3. Add a page comment (not page content): 'Relay review <date> — commit <hash> on branch $BRANCH (not pushed).
+      Built: … Tests: full suite PASS/FAIL (<n> scripts), task tests <passed>/<failed>. Gates: <ticked>/<all> (AUTO <a>/<A>, HUMAN <h>/<H>).
+      Completion <old>% → <new>%.'
++  4. Mirror the accepted status, exact percentage and updated gates into tasks/<Task ID>.md. Preserve its original requirements and history; do not replace it with an implementation report. Never tick HUMAN checks.
+ Then decide:
+   - Open AUTO gates remain: overwrite $REVIEW_FILE with a numbered list of concrete, verifiable issues (what to fix, or the next
+     piece of the open gate). Its first line is 'failed reviews: N'. Increment N ONLY for a FAILED round: the suite is red,
+@@ -433,16 +438,13 @@ Then decide:
+   - BLOCKED: if the implementer's message starts with 'BLOCKED:' and you agree no open AUTO gate can be advanced by code or tests
+     the relay runs, treat it as NEEDS OWNER at once (below) with the implementer's reason; do not wait for N to reach 3.
+     Never put into $REVIEW_FILE an issue that only the owner, a backend/network run, hardware or a test the relay does not run can fix.
+-    If N reaches 3, instead say 'NEEDS OWNER: <reason>' in the comment, append 'Task ID — Name — NEEDS OWNER: <reason>'
+-    to $QUEUE_FILE, and delete $TASK_FILE and $REVIEW_FILE.
+-  - Round limit: if this was review number $MAX_TASK_ROUNDS or more for this task (the count is given above) and AUTO gates are still
+-    open, treat it as NEEDS OWNER the same way, with the reason 'still open after <n> rounds: <what is left>', so one large
+-    task cannot hold the loop.
++    A failure count alone is not a human decision. At N=3 or review $MAX_TASK_ROUNDS, keep concrete repairs and $TASK_FILE for the next builder; the runtime's failure, time, call and usage budgets still bound retries.
+   - Owner FIX feedback is still open: verify the change against the feedback before requesting another review. If the same problem remains
+     and can be fixed or tested here, keep the task in REVIEW_FILE with concrete reproduction steps and the next fix. A genuine
+     owner-only blocker must name the needed decision or missing capability; do not ask for a fresh feel review of an unchanged build.
+   - All AUTO gates pass and only HUMAN gates remain: append 'Task ID — Name — <exactly what to try in Dev Tools and what to judge>'
+     to $QUEUE_FILE, and delete $TASK_FILE and $REVIEW_FILE.
++    First produce task-specific scripted video from the tested build with the existing recorder and attach the MP4 through relay-runtime.py --build <tested-commit> artifact <Task ID> <relative-file> <note>. A missing clip is capture work for the AIs, never a request for the owner to record it. Keep HUMAN approval separate.
+   - 100%: set $P_STATUS $S_DONE and delete $TASK_FILE and $REVIEW_FILE.
+ Do not commit; the relay script commits $TASK_FILE, $REVIEW_FILE and $QUEUE_FILE.
+ End your final response with a line containing exactly BOARD_REVIEW_COMPLETE only after all required board and local updates are confirmed.
+@@ -517,6 +519,7 @@ verify_round() {
+ 
+ # review_round: the reviewer judges the round ($before..$after) and updates the Notion board; 0 = review accepted and recorded. Uses: task, before, after, codex_said, round.
+ review_round() {
++  cp "$TASK_FILE" .relay/review-task-snapshot.md || return 1
+   saved_log=$(relay_runtime summary | python -c 'import json,sys; print(json.load(sys.stdin)["evidence"]["log"])' | tr -d '\r') || return 1
+   dirty=$(git status --porcelain -- game ops backend docs tasks | head -n 20)
+   log "round $round — headless suite $suite, graphics $graphics; Claude reviewing"
+@@ -554,10 +557,17 @@ emit_task_closed() {
+     if [[ "$queued" == *"NEEDS OWNER"* ]]; then
+       relay_runtime event blocked "$task needs an owner decision."
+     elif [ -n "$queued" ]; then
+-      if ! python ops/relay_review_clip.py "$task_id" --godot "$GODOT_WIN" >> "$LOG" 2>&1; then
+-        log "$task: review clip unavailable — see $LOG; use the queued playthrough instructions."
++      if ! python ops/relay_review_ready.py "$task_id"; then
++        python ops/relay_review_clip.py "$task_id" --godot "$GODOT_WIN" >> "$LOG" 2>&1 || true
++      fi
++      if python ops/relay_review_ready.py "$task_id"; then
++        relay_runtime event needs_review "$task has a build-bound clip ready for human review."
++      else
++        head -n 3 .relay/review-task-snapshot.md > "$TASK_FILE"
++        if [ -f "tasks/$task_id.md" ]; then cat "tasks/$task_id.md" >> "$TASK_FILE"; else tail -n +4 .relay/review-task-snapshot.md >> "$TASK_FILE"; fi
++        printf 'failed reviews: 0\n1. Prepare or fix the scripted review clip for %s. Show the task behavior from the tested build, retain actual application audio, validate it with ffprobe and attach it to that review. Do not ask the owner to record it or mark HUMAN gates passed. Preserve already-proven implementation.\n' "$task_id" > "$REVIEW_FILE"
++        relay_runtime event capture_failed "$task still needs an AI-created clip; keeping the task for repair."
+       fi
+-      relay_runtime event needs_review "$task is ready for human review."
+     else
+       relay_runtime event task_done "$task completed its Notion review."
+     fi

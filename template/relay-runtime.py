@@ -755,6 +755,12 @@ class Runtime:
             self.restore_review(state)
             raise ValueError("Commit the tested project files before queuing human review.")
         path.write_text("\n".join(now) + "\n", encoding="utf-8")
+        progress_path = Path(__file__).with_name("relay-pick.py")
+        if progress_path.is_file():
+            spec = importlib.util.spec_from_file_location("review_task_progress", progress_path)
+            progress = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(progress)
+            progress.sync_status(path)
         if human_open and not auto_open:
             previous = (state["reviewBackup"].get("notes", {}).get("PLAYTEST_QUEUE.md") or "").splitlines()
             note = self.review_queue_note(path.stem, previous)
@@ -786,6 +792,9 @@ class Runtime:
         revisions = state.setdefault("reviews", {}).setdefault(task, [])
         task_hash = digest(path)
         if revisions and revisions[-1]["evidence"] == evidence["log"] and revisions[-1]["taskHash"] == task_hash:
+            for item in state.get("artifacts", {}).get(task, []):
+                if item.get("reviewEvidence") == evidence["log"] and item.get("reviewCall") == review_call:
+                    item["reviewId"] = revisions[-1]["id"]
             return
         for review in revisions:
             if review["status"] == "pending":

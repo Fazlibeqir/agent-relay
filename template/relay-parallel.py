@@ -37,29 +37,40 @@ def depends_on(task):
 
 def candidates(repo):
     repo = pathlib.Path(repo)
-    tasks = pick.load(repo)
+    runtime = pick.runtime_state(repo)
+    tasks = sorted(pick.load(repo), key=lambda task: pick.scheduling(task, runtime))
     parked = pick.parked(repo)
     state = {t["id"]: t["state"] for t in tasks}
     out = []
     for t in tasks:
-        if t["state"] != "todo" or t["id"] in parked: continue
-        try:
-            failures = int((repo / ".relay/lane-fails" / t["id"]).read_text().strip())
-        except (OSError, ValueError):
-            failures = 0
-        if failures >= 2: continue
+        if not pick.eligible(t) or t["id"] in parked: continue
+        if t["parallelFailures"] >= 2: continue
         blockers = [d for d in depends_on(t) if state.get(d) == "todo"]
         if blockers: continue
-        out.append({"id": t["id"], "title": t["title"], "rec": t["rec"], "depends": depends_on(t), "openGates": t["open_auto"]})
+        out.append({"id": t["id"], "title": t["title"], "rec": t["rec"], "depends": depends_on(t), "openGates": t["open_auto"],
+                    "continuing": not pick.scheduling(t, runtime)[0], "capturePending": t.get("capturePending", False)})
         if len(out) >= MAX_CANDIDATES: break
     return out
+
+
+def serial_first(repo):
+    repo = pathlib.Path(repo)
+    blocked = pick.parked(repo)
+    tasks = pick.load(repo)
+    by_id = {t["id"]: t for t in tasks if pick.eligible(t) and t["id"] not in blocked}
+    priorities = repo / "relay-priority.txt"
+    if priorities.is_file():
+        chosen = next((ident.strip() for ident in priorities.read_text(encoding="utf-8-sig").splitlines() if ident.strip() in by_id), None)
+        if chosen: return chosen
+    return next((t["id"] for t in tasks if t["id"] in by_id and t["parallelFailures"] >= 2), "")
 
 
 def prompt(repo, workers):
     rows = candidates(repo)
     lines = ["PARALLEL ROUND. You are the dispatcher. Several builders can work at the same time, each on a DIFFERENT task, each in its own copy of the repository.",
              "Builders you may use (at most one task each): " + ", ".join(workers) + ".",
-             "Open tasks that could start now (earlier ones first):"]
+             "Continue unfinished started tasks before new tasks. Include the first continuing candidate; if its files conflict with another lane, run fewer tasks.",
+             "Open tasks that could start now (continuing tasks first, then numeric order):"]
     for r in rows:
         lines.append("- %s | %s | open AUTO gates: %s%s%s" % (r["id"], r["title"], r["openGates"],
                      " | depends on: " + ", ".join(r["depends"]) if r["depends"] else "", " | planner suggests: " + r["rec"] if r["rec"] else ""))
@@ -87,7 +98,8 @@ def plan(repo, workers, reply):
     allowed = [w for w in workers if w in ("codex", "copilot", "opencode")]
     obj = extract_json(reply)
     if not obj: return []
-    open_now = {c["id"] for c in candidates(repo)}
+    rows = candidates(repo)
+    open_now = {c["id"] for c in rows}
     lanes, used_tasks, used_builders = [], set(), set()
     for lane in obj["lanes"]:
         if not isinstance(lane, dict): continue
@@ -96,13 +108,15 @@ def plan(repo, workers, reply):
         if task in used_tasks or builder in used_builders: continue
         lanes.append((task, builder)); used_tasks.add(task); used_builders.add(builder)
         if len(lanes) >= len(allowed): break
+    first_continuing = next((c["id"] for c in rows if c["continuing"]), None)
+    if first_continuing and first_continuing not in used_tasks: return []
     return lanes if len(lanes) >= 2 else []
 
 
 def task_body(repo, task_id):
     for t in pick.load(pathlib.Path(repo)):
         if t["id"] == task_id:
-            return "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (t["id"], t["title"].replace(" - ", " — ", 1), t["rec"]) + t["text"]
+            return pick.task_snapshot(pathlib.Path(repo), t)
     return None
 
 
@@ -110,6 +124,7 @@ def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     repo = argv[2] if len(argv) > 2 else "."
     if cmd == "candidates": print(json.dumps(candidates(repo), indent=1))
+    elif cmd == "serial-first": print(serial_first(repo))
     elif cmd == "count": print(len(candidates(repo)))      # no AI call is worth making for fewer than two
     elif cmd == "prompt": print(prompt(repo, (argv[3] if len(argv) > 3 else "codex copilot opencode").split()))
     elif cmd == "plan":

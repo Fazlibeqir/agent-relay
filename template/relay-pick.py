@@ -11,10 +11,10 @@ Task file shape (the planner writes it):
   Status: Not started | Completion: 0% (0/3 gates)
   - [ ] AUTO: something a command proves
   - [ ] HUMAN: something the person tries
-Rules: tasks go in id order and an earlier task with open AUTO gates blocks the later ones; a task whose AUTO gates are all ticked and whose HUMAN
-gates are open waits for the person (it is skipped). Genuine NEEDS OWNER blockers are skipped; automatic failures remain eligible for repair.
+Rules: explicit owner priorities come first, then unfinished started tasks, then untouched tasks in id order. A task waits for the person only after
+its AUTO gates pass and its current review has footage. Missing clips remain automatic work. Genuine NEEDS OWNER blockers are skipped.
 """
-import math, pathlib, re, sys
+import functools, hashlib, json, math, pathlib, re, sys
 
 GATE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*(.*)$")
 HUMAN = re.compile(r"^\**\s*(human|owner)\b", re.I)
@@ -100,8 +100,61 @@ def key(name):
     return (int(m.group(1)), m.group(2)) if m else (10 ** 9, name)
 
 
+def runtime_state(repo):
+    try:
+        state = json.loads((pathlib.Path(repo) / ".relay/state.json").read_text(encoding="utf-8-sig"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@functools.lru_cache(maxsize=128)
+def clip_digest(path, size, modified, changed):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def review_clip(repo, task, state):
+    """Only footage attached to the current review and unchanged on disk is ready."""
+    history = state.get("reviews", {}).get(task, [])
+    review = history[-1] if history else None
+    if not review or review.get("status") != "pending": return None
+    root = pathlib.Path(repo).resolve()
+    path = root / "tasks" / (task + ".md")
+    try:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != review.get("taskHash"): return None
+    except OSError:
+        return None
+    for item in state.get("artifacts", {}).get(task, []):
+        if item.get("reviewId") != review["id"] or item.get("head") != review.get("build"): continue
+        path = (root / item.get("path", "")).resolve()
+        try:
+            path.relative_to(root)
+            stat = path.stat()
+            if path.suffix.lower() in (".mp4", ".webm") and path.is_file() and 0 < stat.st_size <= 45 * 1024 * 1024 and clip_digest(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) == item.get("sha256"):
+                return item
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def scheduling(task, state):
+    started = bool(task.get("parallelFailures") or task.get("completion") or re.search(r"Status:\s*In progress", task.get("status", ""), re.I))
+    started = started or any(call.get("task") == task["id"] and call.get("role") == "builder" for call in state.get("calls", []))
+    return (not started, key(task["id"]))
+
+
+def eligible(task):
+    return task["state"] == "todo" or task.get("capturePending", False)
+
+
+def parallel_failures(repo, task):
+    try: return max(0, int((pathlib.Path(repo) / ".relay/lane-fails" / task).read_text().strip()))
+    except (OSError, ValueError): return 0
+
+
 def load(repo):
     tasks = []
+    state = runtime_state(repo)
     for f in sorted((repo / "tasks").glob("T*.md"), key=lambda p: key(p.stem)):
         text = f.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
@@ -111,7 +164,9 @@ def load(repo):
         for l in lines[:12]:
             m = re.match(r"(?i)^recommended ai:\s*(.*)$", l.strip())
             if m: rec = m.group(1)
-        tasks.append({"id": f.stem, "file": f, "title": title, "text": text, "rec": rec, **progress})
+        capture_pending = progress["state"] == "owner" and not review_clip(repo, f.stem, state)
+        tasks.append({"id": f.stem, "file": f, "title": title, "text": text, "rec": rec, **progress,
+                      "capturePending": capture_pending, "parallelFailures": parallel_failures(repo, f.stem)})
     return tasks
 
 
@@ -125,27 +180,46 @@ def parked(repo):
     return ids
 
 
+def task_snapshot(repo, task):
+    state = runtime_state(repo)
+    calls = [call for call in state.get("calls", []) if call.get("task") == task["id"]][-3:]
+    history = state.get("reviews", {}).get(task["id"], [])
+    review = history[-1] if history else {}
+    evidence = state.get("evidence", {}) if state.get("task") == task["id"] else {}
+    handoff = {
+        "version": 1, "task": task["id"], "completion": task["completion"], "testedBuild": evidence.get("head"),
+        "attempts": [{k: call.get(k) for k in ("provider", "reportedModel", "requestedModel", "role", "outcome", "afterHead")} for call in calls],
+        "review": {k: review.get(k) for k in ("number", "build", "status", "feedback", "capture")},
+        "nextAction": "Prepare or repair the automated review clip; leave HUMAN checks to the owner." if task.get("capturePending") else "Continue the remaining AUTO checks and review feedback.",
+    }
+    directory = pathlib.Path(repo) / ".relay/handoffs"
+    directory.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(handoff, ensure_ascii=False, indent=2)
+    (directory / (task["id"] + ".json")).write_text(payload + "\n", encoding="utf-8")
+    head = "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (task["id"], task["title"].replace(" - ", " — ", 1), task["rec"])
+    return head + task["text"] + "\n\n## Relay handoff\n\nPrevious work, not fresh acceptance evidence. Inspect the current checkout and rerun required checks.\n\n```json\n" + payload + "\n```\n"
+
+
 def pick(repo):
     tasks = load(repo); skip = parked(repo)
+    state = runtime_state(repo)
     cur = repo / "CURRENT_TASK.md"
     # the person's "do this next" list (relay-priority.txt, one task id per line): used first, and each id is taken off once it is picked or no longer open
     pf = repo / "relay-priority.txt"
     if pf.exists():
         ids = [l.strip() for l in pf.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
         by_id = {t["id"]: t for t in tasks}
-        keep = [i for i in ids if i in by_id and by_id[i]["state"] == "todo"]
+        keep = [i for i in ids if i in by_id and eligible(by_id[i])]
         chosen = next((i for i in keep if i not in skip), None)
         rest = [i for i in keep if i != chosen]
         pf.write_text("\n".join(rest) + ("\n" if rest else ""), encoding="utf-8", newline="\n")
         if chosen:
             t = by_id[chosen]
-            head = "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (t["id"], t["title"].replace(" - ", " \u2014 ", 1), t["rec"])
-            cur.write_text(head + t["text"], encoding="utf-8", newline="\n")
+            cur.write_text(task_snapshot(repo, t), encoding="utf-8", newline="\n")
             return t["id"]
-    for t in tasks:
-        if t["state"] == "todo" and t["id"] not in skip:
-            head = "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (t["id"], t["title"].replace(" - ", " — ", 1), t["rec"])
-            cur.write_text(head + t["text"], encoding="utf-8")
+    for t in sorted(tasks, key=lambda task: scheduling(task, state)):
+        if eligible(t) and t["id"] not in skip:
+            cur.write_text(task_snapshot(repo, t), encoding="utf-8")
             return t["id"]
         if t["state"] == "todo" and t["id"] in skip:
             continue    # parked for the person: later tasks may still go ahead only if they do not depend on it (not modelled: stop here to stay safe)
