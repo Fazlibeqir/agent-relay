@@ -11,7 +11,7 @@ HOME = pathlib.Path.home()
 IS_WIN = osops.IS_WIN
 NO_WINDOW = osops.NO_WINDOW
 APPDATA = (pathlib.Path(os.environ["APPDATA"]) if IS_WIN and os.environ.get("APPDATA") else pathlib.Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))) / "AgentRelay"
-RELAY_FILES = ("relay-files.sh", "relay-lib.sh", "relay-limits.py", "relay-runtime.py", "relay-pick.py", "relay-parallel.py", "relay-parallel.sh", "relay-awake.ps1", "relay-idle.sh", "relay-digest.py", "relay-claude-result.py", "relay-settings.py", "relay-roles.py", "relay-skills.py", "relay-usage.py")
+RELAY_FILES = ("relay-files.sh", "relay-lib.sh", "relay-limits.py", "relay-runtime.py", "relay-pick.py", "relay-capture.py", "relay-parallel.py", "relay-parallel.sh", "relay-awake.ps1", "relay-idle.sh", "relay-digest.py", "relay-claude-result.py", "relay-settings.py", "relay-roles.py", "relay-skills.py", "relay-usage.py")
 GITIGNORE = ("relay.log", "relay-tests.log", "relay-live-*.log", "relay-live-*.start", "relay-console.log", "relay-console.err", ".relay.lock/",
              "relay.settings.json", "relay.providers.json", "relay-requests/", "relay-priority.txt", "OWNER-REQUESTS.md", "OWNER-REQUESTS.json", ".relay-settings-*.json", "relay-fallback-*.count", "relay-fallback-prompt.txt", "relay-idle-*.result",
              "relay-idle-*.stamp", "relay-idle-*.log", "relay-commit.txt", "relay-provider-*.limit", "relay-usage-*.json", "relay-builder.identity", ".relay/", "CURRENT_TASK.md", "REVIEW.md", "OWNER-REVIEW-DIGEST.md")
@@ -951,6 +951,7 @@ def list_tasks(project):
     def key(p):
         m = re.match(r"T(\d+)([a-z]?)", p.stem); return (int(m.group(1)), m.group(2)) if m else (10 ** 9, p.stem)
     reader = task_reader()
+    runtime = reader.runtime_state(project)
     reported = relay_script(project) == "relay.sh"
     for f in sorted(d.glob("T*.md"), key=key):
         text = f.read_text(encoding="utf-8-sig", errors="replace")
@@ -960,7 +961,12 @@ def list_tasks(project):
         progress = reader.task_progress(text, reported=reported)
         gates = [match for line in lines if (match := GATE_LINE.match(line))]
         fix_open = any(g.group(1) == " " and "Fix what the owner asked" in g.group(2) for g in gates)
-        out.append({"id": f.stem, "title": title, "fixRequested": fix_open, "rec": rec or {"provider": "", "model": "", "effort": "", "raw": ""}, **progress})
+        history = runtime.get("reviews", {}).get(f.stem, [])
+        pending_review = bool(history and history[-1].get("status") == "pending" and progress["state"] != "done")
+        clip = reader.review_clip(project, f.stem, runtime) if pending_review else None
+        capture_pending = (progress["state"] == "owner" or (reported and pending_review)) and not clip
+        out.append({"id": f.stem, "title": title, "fixRequested": fix_open, "rec": rec or {"provider": "", "model": "", "effort": "", "raw": ""},
+                    **progress, "capturePending": capture_pending, "reviewReady": bool(clip), "parallelFailures": reader.parallel_failures(project, f.stem)})
     return out
 
 
@@ -1030,13 +1036,15 @@ def next_tasks(project, n=5):
         for line in q.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"^(T\d+[a-z]?)\b", line)
             if m: parked.add(m.group(1))
-    todo = [t for t in tasks if t["state"] == "todo" and t["id"] not in parked]
-    todo.sort(key=lambda t: (t["id"] != current,))           # stable: the current task first, the rest keep task order
+    standard = relay_script(p) == "relay-files.sh"
+    todo = [t for t in tasks if (t["state"] == "todo" or (standard and t.get("capturePending"))) and t["id"] not in parked]
+    runtime = task_reader().runtime_state(p)
+    todo.sort(key=lambda t: (t["id"] != current, task_reader().scheduling(t, runtime)))
     out = []
     for t in todo[:n]:
         out.append({"id": t["id"], "title": re.sub(r"^T\d+[a-z]?\s*[-\u2014]\s*", "", t["title"]), "completion": t["completion"], "rec": t["rec"], "current": t["id"] == current})
     return {"next": out, "current": current, "todoCount": len(todo), "total": len(tasks), "doneCount": sum(1 for t in tasks if t["state"] == "done"),
-            "waitingCount": sum(1 for t in tasks if t["state"] != "done" and (t["state"] == "owner" or t["id"] in parked) and not t.get("approved"))}
+            "waitingCount": sum(1 for t in tasks if t["state"] != "done" and (t["state"] == "owner" or t.get("reviewReady") or t["id"] in parked) and not t.get("capturePending") and not t.get("approved"))}
 
 
 # ---------------------------------------------------------------- the person's actions on a task (task-file projects only)
@@ -1136,6 +1144,8 @@ def decide_review(project, task_id, revision, action, note=""):
         label = f"Review {review['number']} (build {review['build']})"
         feedback = " ".join((note or "").split())[:1000]
         if action == "approve":
+            if not task_reader().review_clip(project, task_id, state):
+                return {"ok": False, "error": "The AI has not attached a fresh clip for this review yet. Clip preparation remains automatic work."}
             result = _approve_task(project, task_id, label)
         else:
             result = _request_changes(project, task_id, feedback, label)
@@ -1267,6 +1277,8 @@ def decide_board_review(project, task_id, revision, kind, note=""):
             review = runtime.require_review(state, task_id, revision)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+        if kind == "approved" and not task_reader().review_clip(project, task_id, state):
+            return {"ok": False, "error": "The AI still needs to attach a fresh clip for this review."}
         result = owner_request(project, kind, task_id, note, review=review)
         if result["ok"]:
             review.update(status="approved" if kind == "approved" else "changes requested",

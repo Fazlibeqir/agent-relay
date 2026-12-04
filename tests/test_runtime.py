@@ -246,6 +246,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(reviews[0]["toTry"], "Try the new turn speed")
         self.assertIn("Camera · Review 1", digest.page(self.root))
         self.assertFalse(appapi.decide_board_review(self.root, "T01", "", "approved")["ok"])
+        self.assertFalse(appapi.decide_board_review(self.root, "T01", reviews[0]["id"], "approved")["ok"])
+        clip = self.root / ".relay/clip.mp4"
+        clip.write_bytes(b"fixture review clip")
+        self.runtime.add_artifact("T01", ".relay/clip.mp4", build=reviews[0]["build"], revision=reviews[0]["id"])
         self.assertTrue(appapi.decide_board_review(self.root, "T01", reviews[0]["id"], "approved")["ok"])
         request = appapi.owner_requests(self.root)[0]
         self.assertEqual(request["build"], reviews[0]["build"])

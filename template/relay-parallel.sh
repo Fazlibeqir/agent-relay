@@ -180,6 +180,10 @@ par_integrate() {  # par_integrate <id> <provider> <dir> <branch> <rc>: merge, t
 parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller then runs one task the normal way)
   local workers lanes=() line id prov dir branch i merged=0 pids=() ids=() provs=() dirs=() branches=() rcs=()
   [ -n "${TEST_CMD:-}" ] || return 1
+  if [ -n "$(python relay-parallel.py serial-first . | tr -d '\r')" ]; then
+    log "round $round — unfinished parallel work needs serial repair before new lanes"
+    return 1
+  fi
   workers=$(par_workers)
   set -- $workers
   if [ "$#" -lt 2 ]; then log "round $round — parallel mode needs two available builders (have: ${workers:-none}); one task at a time this round"; return 1; fi

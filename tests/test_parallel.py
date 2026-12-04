@@ -86,6 +86,32 @@ class ParallelPlanning(unittest.TestCase):
         self.assertIn("codex, copilot", text)
         self.assertIn('"lanes"', text)
 
+    def test_started_work_is_first_and_dispatch_cannot_skip_it_for_new_tasks(self):
+        self.task("T01")
+        self.task("T02")
+        self.task("T09", "- [x] AUTO: First\n- [ ] AUTO: Repair\n- [ ] HUMAN: Review\n")
+        self.assertEqual(self.ids(), ["T09", "T01", "T02"])
+        self.assertEqual(parallel.pick.pick(self.repo), "T09")
+        self.assertEqual(self.plan(json.dumps({"lanes": [{"task": "T01", "builder": "codex"}, {"task": "T02", "builder": "copilot"}]})), [])
+        (self.repo / "relay-priority.txt").write_text("T02\n")
+        self.assertEqual(parallel.serial_first(self.repo), "T02")
+        self.assertEqual(parallel.pick.pick(self.repo), "T02")
+
+    def test_attempted_zero_percent_task_remains_a_continuation(self):
+        self.task("T01")
+        self.task("T09")
+        (self.repo / ".relay").mkdir()
+        (self.repo / ".relay/state.json").write_text(json.dumps({"calls": [{"task": "T09", "role": "builder"}]}))
+        self.assertEqual(parallel.pick.pick(self.repo), "T09")
+
+    def test_serial_repairs_cannot_be_starved_by_new_parallel_work(self):
+        for ident in ("T01", "T02", "T09"): self.task(ident)
+        directory = self.repo / ".relay/lane-fails"
+        directory.mkdir(parents=True)
+        (directory / "T09").write_text("2\n")
+        self.assertEqual(parallel.serial_first(self.repo), "T09")
+        self.assertEqual(parallel.pick.pick(self.repo), "T09")
+
     def plan(self, reply, workers=("codex", "copilot", "opencode")):
         return parallel.plan(self.repo, list(workers), reply)
 

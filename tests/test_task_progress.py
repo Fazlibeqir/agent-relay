@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -107,6 +108,22 @@ class TaskProgress(unittest.TestCase):
         chosen = picker.load(self.root)[0]
         for field in ("completion", "state", "gates", "gatesDone"):
             self.assertEqual(displayed[field], chosen[field])
+
+    def test_handoff_preserves_feedback_without_reusing_another_tasks_evidence(self):
+        self.task("# T01\n- [x] AUTO: First\n- [ ] AUTO: Repair\n- [ ] HUMAN: Review\n")
+        directory = self.root / ".relay"
+        directory.mkdir()
+        (directory / "state.json").write_text(json.dumps({"task": "T02", "evidence": {"head": "other-build"},
+            "calls": [{"task": "T01", "role": "builder", "provider": "codex", "reportedModel": "model-one"},
+                      {"task": "T02", "role": "builder", "provider": "other-provider"}],
+            "reviews": {"T01": [{"number": 1, "status": "changes requested", "feedback": "Slow the camera down"}]}}))
+        picker.pick(self.root)
+        handoff = json.loads((directory / "handoffs/T01.json").read_text())
+        self.assertIsNone(handoff["testedBuild"])
+        self.assertEqual(handoff["attempts"][0]["reportedModel"], "model-one")
+        self.assertEqual(len(handoff["attempts"]), 1)
+        self.assertEqual(handoff["review"]["feedback"], "Slow the camera down")
+        self.assertIn("Slow the camera down", (self.root / "CURRENT_TASK.md").read_text())
 
     def test_missing_progress_does_not_break_the_custom_review_page(self):
         self.task("# T01 - Review\nImplementation notes without acceptance records.\n")

@@ -691,7 +691,7 @@ async function taskTable(sel,onchange,opts){
     if(c==="progress")return`<button data-act="next">Build next</button> <button data-act="changes">Fix…</button>${cancel}`;
     if(c==="new")return`<button data-act="next">Build next</button>${cancel}`;
     return`<button data-act="changes">Reopen…</button>${cancel}`};
-  const tags=k=>(k.queuedNext?' <span class="badge todo">next</span>':"")+(k.fixRequested?' <span class="badge owner">fix requested</span>':"");
+  const tags=k=>(k.queuedNext?' <span class="badge todo">next</span>':"")+(k.fixRequested?' <span class="badge owner">fix requested</span>':"")+(k.capturePending?' <span class="small mute">AI clip pending</span>':"");
   setLiveHTML(sel,t.length?`<div style="overflow-x:auto"><table class="tt"><tr class="h"><td>Task</td><td>Status</td>${acts?"<td></td>":""}${opts.hideAI?"":"<td>AI</td><td>Model</td><td>Reasoning</td>"}</tr>`+t.map(k=>{const c=catOf(k,cur);return`<tr data-t="${k.id}"><td style="max-width:280px"><b>${esc(k.id)}</b> <span class="small">${esc(k.title.replace(/^T\d+[a-z]?\s*[-—]\s*/,""))}</span>${workLine(k.id)}</td>
     <td style="white-space:nowrap"><span class="badge ${c==="building"||c==="progress"||c==="new"?"todo":c==="review"?"owner":"done"}">${lab[c]}</span>${tags(k)}<div class="row small mute" style="width:110px;margin-top:3px"><span>${taskProgressText(k)}</span><span>${k.progressSource==="gates"?k.gatesDone+"/"+k.gates:""}</span></div><div style="width:110px">${Number.isFinite(k.completion)?bar(k.completion,"task"):""}</div>${k.progressWarning?`<span class="small warnc">${esc(k.progressWarning)}</span>`:""}</td>
     ${acts?`<td style="white-space:nowrap">${actions(k)}</td>`:""}
@@ -803,7 +803,7 @@ function renderNextTasks(s){const q=s.queue;if(!q)return;
   const sa=$("#seeall");if(sa)sa.onclick=e=>{e.preventDefault();TT.filter="all";TT.q="";TT.page=1;TT.touched=true;showTab("tasks")};
   const tb=document.querySelector('[data-tab=tasks]');if(tb)tb.textContent="Tasks"+(q.waitingCount?" ("+q.waitingCount+" to review)":"")}
 const CATS=[["review","Needs your review"],["progress","In progress"],["new","Not started"],["done","Done"],["todo","To do (all)"],["all","All"]];
-function catOf(k,cur){if(k.state==="done"&&k.completion===100)return"done";if(k.approved&&k.state==="owner")return k.completion===100?"approved":"progress";if(k.state==="owner")return"review";if(k.id===cur)return"building";return k.completion>0||/Status:\s*In progress/i.test(k.status||"")?"progress":"new"}
+function catOf(k,cur){if(k.state==="done"&&k.completion===100)return"done";if(k.approved&&k.state==="owner")return k.completion===100?"approved":"progress";if(k.capturePending)return k.id===cur?"building":"progress";if(k.reviewReady||k.state==="owner")return"review";if(k.id===cur)return"building";return k.completion>0||/Status:\s*In progress/i.test(k.status||"")?"progress":"new"}
 function taskProgressText(task){return Number.isFinite(task.completion)?task.completion+"%":"Not reported"}
 async function drawTasksTab(revealTask){
   const res=await get("/api/tasks"),cur=(WZ&&WZ.project&&WZ.project.running)?res.current:"",counts={review:0,progress:0,new:0,done:0,building:0,approved:0};res.tasks.forEach(k=>counts[catOf(k,cur)]++);

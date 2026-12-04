@@ -1405,6 +1405,7 @@ class Handler(BaseHTTPRequestHandler):
                 from urllib.parse import parse_qs, urlsplit
                 return reply(import_agents((parse_qs(urlsplit(p).query).get("folder") or [""])[0]))
             if p == "/api/settings": return reply(settings_state(self.relay))
+            if p == "/api/reviews/status": return reply({"version": digest.version(self.relay) if self.relay else ""})
             if p in ("/digest", "/digest/"):
                 if not self.relay: return self._send(200, "<p>Choose a project first.</p>", "text/html; charset=utf-8")
                 return self._send(200, digest.page(self.relay), "text/html; charset=utf-8")
