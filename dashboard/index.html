@@ -33,6 +33,7 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .upbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;border-color:var(--acc)}.upbar[hidden]{display:none}.upbar .upmsg{flex:1;min-width:200px}
 .upbar progress{width:140px;height:8px}
 .svc{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}.svc:last-child{border:0}.svc .sn{flex:1;min-width:0}.svc .sn b{font-size:13px}
+.acct{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}.acct h3{margin:0 0 2px;font-size:14px}.acct .arow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}.acct .arow:last-child{border:0}.acct .an{flex:1;min-width:120px;font-size:13px}
 .sdot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}.sdot.up{background:var(--ok)}.sdot.wait{background:var(--warn);animation:p 1.2s infinite}
 .lv{margin-bottom:12px;overflow:hidden;border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
 .lv-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.lv-head h2{margin:0;color:var(--ink);font-size:14px}.lv-sum{font-size:13px;font-weight:600;flex:1}
@@ -228,7 +229,8 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
           <div class="row2" style="margin-top:6px"><input id="imp-folder" type="text" placeholder="C:\path\to\project" style="flex:1;min-width:200px" aria-label="Folder to import from"><button id="imp-scan" type="button">Look</button></div>
           <div id="imp-list" class="small" style="margin-top:6px"></div></div></details>
       <p class="mute small" id="setnote" style="margin:10px 0 0"></p></div>
-    <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div></div>
+    <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div>
+      <div id="acctbox" class="acct" aria-live="polite"></div></div>
     <div class="card" id="phonecard"><h2>Phones</h2><div id="phonebox" class="mute">loading…</div></div>
     <div class="card" id="updatecard"><h2>App updates</h2>
       <p class="small" id="upcur"></p>
@@ -1220,6 +1222,41 @@ document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.c
   b.disabled=true;const r=await post("/api/services/launch",{id});$("#svcmsg").textContent=r.message||r.error||"";if(r.services)drawServices(r.services);setTimeout(refreshServices,3000)});
 refreshUpdate();setInterval(()=>refreshUpdate(),30000);setInterval(()=>{if(UP.state==="downloading")refreshUpdate()},3000);
 refreshServices();setInterval(()=>refreshServices(),10000);
+/* ---- more than one account for Claude Code or Codex ---- */
+const ACCT_TOOLS={claude:"Claude Code",codex:"Codex"};
+let ACCT={};
+function drawAccounts(a){
+  ACCT=a||{};const box=$("#acctbox");if(!box)return;
+  setLiveHTML(box,`<h3>More than one account</h3><p class="small mute" style="margin:0 0 8px">Add a second Claude Code or Codex account (for example a work one). The relay uses your main account first. When one is waiting for a limit or is close to it, the next account takes the call before another AI does. Each account keeps its own login in its own folder, and no passwords are stored here. Check that your plan's terms allow more than one account.</p>`+
+    Object.keys(ACCT_TOOLS).map(tool=>`<div style="margin-bottom:10px"><b class="small">${esc(ACCT_TOOLS[tool])}</b>`+(ACCT[tool]||[]).map(r=>{
+      const st=r.signedIn===true?'<span class="ok">signed in</span>':r.signedIn===false?'<span class="warnc">not signed in</span>':'<span class="mute">checking…</span>';
+      return `<div class="arow" data-keep-key="acct-${esc(tool)}-${esc(r.id)}"><label class="an"><input type="checkbox" data-acct-use="${esc(tool)}|${esc(r.id)}" ${r.enabled?"checked":""}> ${esc(r.label)} · ${st}</label>`+
+        (!r.main&&r.signedIn!==true?`<button class="go" data-acct-signin="${esc(tool)}|${esc(r.id)}">Sign in</button>`:"")+
+        (!r.main?`<button data-acct-remove="${esc(tool)}|${esc(r.id)}">Remove</button>`:"")+`</div>`}).join("")+
+      `<div class="row2" style="margin-top:6px"><button data-acct-add="${esc(tool)}">Add another ${esc(ACCT_TOOLS[tool])} account</button></div></div>`).join("")+
+    `<div id="acctmsg" class="small mute" role="status"></div>`)}
+async function refreshAccounts(fresh){
+  if(MODE!=="dash"||document.hidden||!$("#acctbox"))return;
+  try{if(!Object.keys(ACCT).length)drawAccounts((await get("/api/accounts?check=0")).accounts);
+      drawAccounts((await get("/api/accounts"+(fresh?"?fresh=1":""),45000)).accounts)}catch{}}
+function watchSignIn(tool,id,tries=0){if(tries>25)return;setTimeout(async()=>{await refreshAccounts(true);const row=(ACCT[tool]||[]).find(r=>r.id===id);if(!row||row.signedIn!==true)watchSignIn(tool,id,tries+1)},6000)}
+document.addEventListener("click",async e=>{
+  const t=e.target.closest&&e.target.closest("[data-acct-add],[data-acct-signin],[data-acct-remove]");if(!t)return;
+  const say=m=>{const n=$("#acctmsg");if(n)n.textContent=m};
+  if(t.dataset.acctAdd){const tool=t.dataset.acctAdd;
+    const name=await RelayDialog.ask({heading:"Add another "+ACCT_TOOLS[tool]+" account",detail:"Give it a short name, like Work or Second. Next, a terminal opens so you can sign in to that account.",action:"Add",fieldLabel:"Name"});
+    if(!name||!String(name).trim())return;
+    const r=await post("/api/accounts/add",{tool,label:String(name).trim()});if(!r.ok){RelayDialog.show(r.error,true);return}
+    const s=await post("/api/accounts/signin",{tool,id:r.account.id});say(s.message||s.error||"");if(!s.ok)RelayDialog.show(s.error||s.message,true);
+    await refreshAccounts(true);watchSignIn(tool,r.account.id);return}
+  if(t.dataset.acctSignin){const [tool,id]=t.dataset.acctSignin.split("|");const s=await post("/api/accounts/signin",{tool,id});say(s.message||s.error||"");if(!s.ok)RelayDialog.show(s.error,true);else watchSignIn(tool,id);return}
+  if(t.dataset.acctRemove){const [tool,id]=t.dataset.acctRemove.split("|");
+    const row=(ACCT[tool]||[]).find(r=>r.id===id);
+    if(!await RelayDialog.ask({heading:"Remove the "+(row?row.label:"")+" account?",detail:"This deletes the login Agent Relay stored for it in its own folder. Your main account and the account itself at "+ACCT_TOOLS[tool]+" are not touched. You can add it again later.",action:"Remove"}))return;
+    const r=await post("/api/accounts/remove",{tool,id});if(!r.ok)RelayDialog.show(r.error,true);refreshAccounts(true)}});
+document.addEventListener("change",async e=>{const c=e.target;if(!c||!c.dataset||!c.dataset.acctUse)return;const [tool,id]=c.dataset.acctUse.split("|");
+  const r=await post("/api/accounts/enable",{tool,id,enabled:c.checked});if(!r.ok){RelayDialog.show(r.error,true);c.checked=!c.checked}});
+setTimeout(()=>refreshAccounts(),4000);setInterval(()=>{const c=$("#acctbox");if(c&&c.offsetParent)refreshAccounts()},60000);
 let notificationProject="",seenRelayEvents=new Set(),nativeNotifications=false;
 const notificationButton=$("#btnnotify");
 get("/api/notifications/status").then(status=>{nativeNotifications=status.native;refreshNotificationLabel()}).catch(()=>{});

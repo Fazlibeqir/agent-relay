@@ -1,14 +1,15 @@
 """Usage the AI tools report about themselves, so the relay can move to another AI BEFORE one runs out (nearLimit in relay.settings.json).
 
   python relay-usage.py record claude            read a `claude -p --output-format stream-json` log on stdin; keep the usage windows it reports
-  python relay-usage.py record codex [--since N] read the newest Codex session log (modified at or after epoch N); keep its usage windows
+  python relay-usage.py record codex [--since N] [--home DIR]   read the newest Codex session log (modified at or after epoch N; DIR is another account's CODEX_HOME); keep its usage windows
+                                                 (an account key like claude@work or codex@second keeps that account's own reading: relay-usage-claude@work.json)
   python relay-usage.py near <provider> [0.9]    exit 0 and say why when a window of the provider is at or above the threshold and has not reset yet; 1 otherwise
   python relay-usage.py show                     JSON of everything kept
 
 What is kept is only what the tool itself printed: Claude's `rate_limit_event` (utilization 0..1 per window, with its reset time) and Codex's
 `token_count` event (used_percent 0..100 per window). Nothing is estimated and nothing is invented: a provider that reports nothing (Copilot, opencode,
 custom AIs) is never treated as near its limit. Files: relay-usage-<provider>.json in the project folder (never committed: relay-* files are excluded)."""
-import json, os, pathlib, sys, time
+import json, os, pathlib, re, sys, time
 
 PROVIDERS = ("claude", "codex")
 TAIL_BYTES = 1_500_000
@@ -105,13 +106,14 @@ def near(provider, threshold, root=None, now=None):
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
-    if cmd == "record" and len(argv) > 2 and argv[2] in PROVIDERS:
-        if argv[2] == "claude":
+    if cmd == "record" and len(argv) > 2 and re.fullmatch(r"(claude|codex)(@[A-Za-z0-9_-]{1,40})?", argv[2]):
+        if argv[2].split("@")[0] == "claude":
             sys.stdin.reconfigure(encoding="utf-8", errors="replace")
             wins = windows_from_claude(sys.stdin.read().splitlines())
         else:
             since = float(argv[argv.index("--since") + 1]) - 60 if "--since" in argv else 0
-            p = newest_codex_log(since)
+            home = argv[argv.index("--home") + 1] if "--home" in argv and argv.index("--home") + 1 < len(argv) else None
+            p = newest_codex_log(since, home)
             wins = windows_from_codex(tail_lines(p)) if p else None
         if wins: save(argv[2], wins)
         return 0

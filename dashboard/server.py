@@ -14,6 +14,7 @@ HERE = pathlib.Path(__file__).parent
 import sys
 sys.path.insert(0, str(HERE))
 import about
+import accounts
 import appapi
 import appupdate
 import services
@@ -1030,6 +1031,16 @@ class Handler(BaseHTTPRequestHandler):
                     r = phone.tailscale_serve(act == "on")
                     return reply(r, 200 if r.get("ok") or r.get("needsEnable") else 400)
                 return reply({"ok": False, "error": "unknown action"}, 400)
+            if path.startswith("/api/accounts/"):
+                tool, ident = str(body.get("tool", "")), str(body.get("id", ""))
+                try:
+                    if path == "/api/accounts/add": return reply({"ok": True, "account": accounts.add(tool, body.get("label", ""))})
+                    if path == "/api/accounts/signin":
+                        ok, message = accounts.sign_in(tool, ident); return reply({"ok": ok, "message": message}, 200 if ok else 400)
+                    if path == "/api/accounts/enable": accounts.set_enabled(tool, ident, bool(body.get("enabled"))); return reply({"ok": True})
+                    if path == "/api/accounts/remove": accounts.remove(tool, ident); return reply({"ok": True})
+                except ValueError as exc: return reply({"ok": False, "error": str(exc)}, 400)
+                return reply({"ok": False, "error": "unknown action"}, 404)
             if path == "/api/update/check": return reply(appupdate.check(force=True))
             if path == "/api/update/download": return reply(appupdate.download())
             if path == "/api/update/mode":
@@ -1367,6 +1378,10 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/env": return reply(appapi.environment())
             if p == "/api/about": return reply(about.info())
             if p == "/api/update/status": return reply(appupdate.status())
+            if p.split("?", 1)[0] == "/api/accounts":
+                from urllib.parse import parse_qs, urlsplit
+                q = parse_qs(urlsplit(self.path).query)
+                return reply({"accounts": accounts.listing(check=(q.get("check") or ["1"])[0] != "0", fresh=(q.get("fresh") or ["0"])[0] == "1")})
             if p == "/api/services": return reply({"services": services.status(self.relay)})
             if p == "/api/requests": return reply({"requests": appapi.list_requests(self.relay) if self.relay else []})
             if p == "/api/docs":
