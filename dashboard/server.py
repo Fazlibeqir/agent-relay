@@ -870,6 +870,8 @@ def phone_summary(relay, providers):
 
 class Handler(BaseHTTPRequestHandler):
     relay = None; providers = []; on_quit = None
+    on_open_project = None
+    on_project_changed = None
     on_notify = None
     native_notification_shown_at = None
     notification_lock = threading.Lock()
@@ -1061,7 +1063,9 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(appapi.decide_request(Handler.relay, body.get("id", ""), body.get("decision", ""), body.get("note", "")))
             if path == "/api/project/attach":
                 r = existing.attach(body.get("path", ""), bool(body.get("initGit")))
-                if r.get("ok"): Handler.relay = pathlib.Path(r["path"])
+                if r.get("ok"):
+                    Handler.relay = pathlib.Path(r["path"])
+                    if Handler.on_project_changed: Handler.on_project_changed(Handler.relay)
                 return reply(r, 200 if r.get("ok") or r.get("needsGit") else 400)
             if path == "/api/project/configure-saved-tasks":
                 if need_project(): return
@@ -1101,6 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
                                           workspace_idea=str(body.get("idea") or "") if workspace else None)
                 if not r.get("ok"): return reply(r, 400)
                 Handler.relay = pathlib.Path(r["path"])
+                if Handler.on_project_changed: Handler.on_project_changed(Handler.relay)
                 host = body.get("host", "local")
                 if not workspace and host in ("github", "gitlab") and body.get("createRemote"):
                     r["remote"] = appapi.githost_create_repo(host, r["path"], appapi.folder_name(body.get("name", "")))
@@ -1110,9 +1115,24 @@ class Handler(BaseHTTPRequestHandler):
                 d = pathlib.Path(raw).expanduser()
                 if not raw or not d.is_dir(): return reply({"ok": False, "error": "that folder does not exist"}, 400)
                 Handler.relay = d.resolve(); cfg = appapi.load_config(); cfg["project"] = str(Handler.relay); appapi.save_config(cfg)
+                if Handler.on_project_changed:
+                    Handler.on_project_changed(Handler.relay)
                 return reply({"ok": True, "project": str(Handler.relay), "hasRelay": bool(appapi.relay_script(Handler.relay))})
+            if path == "/api/project/open-window":
+                if Handler.on_open_project is None:
+                    return reply({"ok": False, "error": "Open additional project windows from the desktop app."}, 400)
+                target = str(body.get("path", "")).strip()
+                if not target:
+                    picked = appapi.pick_folder("Open another project in its own window")
+                    if not picked.get("ok"): return reply(picked, 400)
+                    target = picked.get("path", "")
+                    if not target: return reply({"ok": True, "cancelled": True})
+                folder = pathlib.Path(target).expanduser()
+                if not folder.is_dir(): return reply({"ok": False, "error": "That project folder does not exist."}, 400)
+                return reply(Handler.on_open_project(folder.resolve()))
             if path == "/api/project/forget":
                 Handler.relay = None; cfg = appapi.load_config(); cfg.pop("project", None); appapi.save_config(cfg)
+                if Handler.on_project_changed: Handler.on_project_changed(None)
                 return reply({"ok": True})
             if path == "/api/install-relay":
                 target = body.get("path") or (str(Handler.relay) if Handler.relay else "")
@@ -1286,6 +1306,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(appapi.project_access(self.relay) if self.relay else {"supported": False})
             if p == "/api/notifications/status":
                 return reply({"native": Handler.on_notify is not None, "shownAt": Handler.native_notification_shown_at})
+            if p == "/api/project/windows": return reply({"supported": Handler.on_open_project is not None})
             if p.startswith("/api/council/"): return reply(self._council_get(p))
             if p == "/council.js": return self._send(200, (HERE / "council.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/review.js": return self._send(200, (HERE / "review.js").read_bytes(), "text/javascript; charset=utf-8")

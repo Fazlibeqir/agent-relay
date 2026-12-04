@@ -104,7 +104,7 @@ function drawRun(){
     const t=v.state==="done"?(v.verdict==="APPROVE"?'<span class="ok">approves</span>':'<span class="warnc">wants '+(v.points||"some")+' change'+(v.points===1?"":"s")+"</span>"):v.state==="skipped"?'<span class="mute" title="'+esc(v.note)+'">skipped</span>':'<span class="mute">'+(v.state==="reading"?"reading…":"waiting")+"</span>";
     return`<span class="card" style="margin:0;padding:6px 10px;font-size:13px"><b>${esc(v.provider)}</b> ${t}${v.seconds?' <span class="mute small">'+Math.round(v.seconds/60*10)/10+" min</span>":""}</span>`}).join("")}</div>${rd.reviews.filter(v=>v.state==="skipped"&&v.note).map(v=>`<div class="mute small">${esc(v.provider)}: ${esc(v.note)}</div>`).join("")}</div>`).join("");
   const docs=(r.docs||[]).slice().sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
-  box.innerHTML=`<div class="card">
+  setLiveHTML(box,`<div class="card">
     <div class="row"><h2 style="margin:0">${ux?"Design review":"Plan"}: ${esc(PL_STATE[r.state]||r.state)}</h2><span class="pill ${cls}">${esc((r.state||"").toUpperCase())}</span></div>
     <p id="pl-step" class="big" style="font-size:16px;margin:8px 0" role="status" aria-live="polite">${running?esc(r.step||"Working…"):esc(r.outcome||r.error||"")}</p>
     ${running?`<p class="mute small" style="margin:0 0 6px">${esc(r.drafter)} writes, ${esc((r.reviewers||[]).join(", "))} review. You can leave this page; it keeps going while the app is open.</p>`:""}
@@ -120,7 +120,7 @@ function drawRun(){
     ${docs.length?`<div class="row2" role="group" aria-label="Documents" style="margin-bottom:6px">${r.final?`<button data-doc="${esc(r.final)}" class="${PL.doc===r.final?"pri":""}">${ux?"Final findings":"Final plan"}</button>`:""}${docs.filter(d=>d!==r.final).map(d=>`<button data-doc="${esc(d)}" class="${PL.doc===d?"pri":""}">${esc(docLabel(d))}</button>`).join("")}</div>
       <pre class="doc" tabindex="0" aria-label="Document">${esc(PL.docText||"Pick a document above.")}</pre>`:""}
     <p class="mute small" style="margin:8px 0 0">${r.pack?esc(r.pack.files+" files ("+r.pack.kilobytes+" KB) were given to the AIs"+(r.pack.skipped?"; "+r.pack.skipped+" left out for size":"")+"."):""}</p>
-  </div>`;
+  </div>`);
   box.querySelectorAll("[data-doc]").forEach(b=>b.onclick=async()=>{await loadDoc(b.dataset.doc);drawRun()});
   const st=$("#pl-stop");if(st)st.onclick=async()=>{await post("/api/council/stop",{run:r.id});await refreshRun()};
   const mo=$("#pl-more");if(mo)mo.onclick=async()=>{const a=await post("/api/council/extend",{run:r.id});if(!a.ok){$("#pl-act").className="small bad";$("#pl-act").textContent=a.error;return}PL.doc=null;await refreshRun();pollRun()};
@@ -274,7 +274,7 @@ function drawHistory(){
       return'<details><summary>'+esc(naming(who))+(t?' <span class="mute small">'+esc(t)+'</span>':"")+'</summary><pre class="doc" tabindex="0" aria-label="Review by '+esc(naming(who))+', round '+n+'">'+esc(H[k])+'</pre></details>'}).join("");
     return h+'</div>';
   }).join("");
-  box.innerHTML='<div class="card"><h2 style="margin-top:0">How this '+(ux?"review":"plan")+' changed</h2><p class="mute small" style="margin:0 0 6px">Every round, in order: what the AI wrote, what the reviewers asked for, what the lead accepted or rejected, and the lines that changed because of it. The result is under "'+(ux?"Final findings":"Final plan")+'" above.</p>'+rounds+'</div>';
+  setLiveHTML(box,'<div class="card"><h2 style="margin-top:0">How this '+(ux?"review":"plan")+' changed</h2><p class="mute small" style="margin:0 0 6px">Every round, in order: what the AI wrote, what the reviewers asked for, what the lead accepted or rejected, and the lines that changed because of it. The result is under "'+(ux?"Final findings":"Final plan")+'" above.</p>'+rounds+'</div>');
   box.querySelectorAll("[data-doc]").forEach(b=>b.onclick=async()=>{await loadDoc(b.dataset.doc);drawRun();$("#pl-run").scrollIntoView({block:"start"})});
 }
 

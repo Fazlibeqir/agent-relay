@@ -105,6 +105,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
   <nav class="dashboard-nav" aria-label="Project">
     <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
     <div class="row2 dashboard-actions" role="group" aria-label="Project actions">
+      <button id="btnopenproject" hidden>Open another project</button>
       <button id="btnnotify">Enable desktop notifications</button><button id="btnworktree">Create isolated workspace</button><button id="btnretry">Approve task retry</button>
     </div>
   </nav>
@@ -181,6 +182,43 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 <script src="/dialogs.js"></script>
 <script src="/council.js"></script>
 <script>
+/* LIVE-VIEW-BEGIN */
+const liveMarkup=new WeakMap();
+function preserveView(update){
+  const x=window.scrollX,y=window.scrollY;
+  try{return update()}finally{window.scrollTo({left:x,top:y,behavior:"instant"})}
+}
+function setLiveHTML(target,html){
+  const node=typeof target==="string"?document.querySelector(target):target;
+  if(!node||liveMarkup.get(node)===html)return false;
+  const key=element=>element.id||element.dataset.keepKey||element.dataset.note||"";
+  const details=[...node.querySelectorAll("details")].map((element,index)=>({key:key(element)||String(index),open:element.open}));
+  const fields=[...node.querySelectorAll("input,textarea,select")].filter(key).map(element=>({
+    key:key(element),value:element.value,checked:element.checked,
+    focused:document.activeElement===element,start:element.selectionStart,end:element.selectionEnd
+  }));
+  const scrolls=[...node.querySelectorAll("pre,textarea,.act,[data-keep-scroll]")].map((element,index)=>({key:key(element)||String(index),top:element.scrollTop,left:element.scrollLeft}));
+  return preserveView(()=>{
+    node.innerHTML=html;liveMarkup.set(node,html);
+    [...node.querySelectorAll("details")].forEach((element,index)=>{
+      const saved=details.find(item=>item.key===(key(element)||String(index)));
+      if(saved)element.open=saved.open;
+    });
+    node.querySelectorAll("input,textarea,select").forEach(element=>{
+      const saved=fields.find(item=>item.key===key(element));
+      if(!saved)return;
+      element.value=saved.value;
+      if(element.type==="checkbox"||element.type==="radio")element.checked=saved.checked;
+      if(saved.focused){element.focus({preventScroll:true});if(saved.start!=null&&element.setSelectionRange)element.setSelectionRange(saved.start,saved.end)}
+    });
+    [...node.querySelectorAll("pre,textarea,.act,[data-keep-scroll]")].forEach((element,index)=>{
+      const saved=scrolls.find(item=>item.key===(key(element)||String(index)));
+      if(saved){element.scrollTop=saved.top;element.scrollLeft=saved.left}
+    });
+    return true;
+  });
+}
+/* LIVE-VIEW-END */
 const $=s=>document.querySelector(s);
 const fmt=s=>{s=Math.round(Math.abs(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+":"+String(m).padStart(2,"0"):String(m))+":"+String(x).padStart(2,"0")};
 const esc=t=>String(t??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
@@ -753,8 +791,8 @@ function dashInit(){tick();showTab(TAB)}
 function recText(r){return r&&r.provider?(r.provider+(r.model?" "+r.model.replace(/^opencode\//,""):"")+(r.effort?" · "+r.effort:"")):"follows the setting"}
 function renderNextTasks(s){const q=s.queue;if(!q)return;
   const own=WZ&&WZ.project&&WZ.project.script==="relay.sh"?'<div class="mute small" style="margin-top:6px">This project picks its tasks from its own board, so the real order can differ from this list (it is by task number).</div>':"";
-  $("#nexttasks").innerHTML=(q.next.length?q.next.map(k=>`<div class="tool" style="padding:7px 0"><span style="min-width:46px"><b>${esc(k.id)}</b></span><span style="flex:1;min-width:160px">${esc(k.title)}${k.current?' <span class="tag" style="background:var(--btn-pri)">building now</span>':""}</span><span class="mute small" style="min-width:130px">${esc(recText(k.rec))}</span><span style="width:64px">${bar(k.completion,"task")}</span></div>`).join(""):'<div class="mute">'+(q.waitingCount?"Nothing queued. "+q.waitingCount+(q.waitingCount===1?" task is":" tasks are")+" waiting for your review.":"Nothing left to do.")+'</div>')+
-    `<div class="row small mute" style="margin-top:10px"><span>${q.doneCount} done · ${q.todoCount} to do · ${q.waitingCount} waiting for you</span><a href="#" id="seeall">See all ${q.total} tasks →</a></div>`+own;
+  setLiveHTML("#nexttasks",(q.next.length?q.next.map(k=>`<div class="tool" style="padding:7px 0"><span style="min-width:46px"><b>${esc(k.id)}</b></span><span style="flex:1;min-width:160px">${esc(k.title)}${k.current?' <span class="tag" style="background:var(--btn-pri)">building now</span>':""}</span><span class="mute small" style="min-width:130px">${esc(recText(k.rec))}</span><span style="width:64px">${bar(k.completion,"task")}</span></div>`).join(""):'<div class="mute">'+(q.waitingCount?"Nothing queued. "+q.waitingCount+(q.waitingCount===1?" task is":" tasks are")+" waiting for your review.":"Nothing left to do.")+'</div>')+
+    `<div class="row small mute" style="margin-top:10px"><span>${q.doneCount} done · ${q.todoCount} to do · ${q.waitingCount} waiting for you</span><a href="#" id="seeall">See all ${q.total} tasks →</a></div>`+own);
   const nc=$("#needcount");if(nc){nc.textContent=q.waitingCount;$("#needlabel").textContent=q.waitingCount===1?"task waiting for your review":"tasks waiting for your review";const nt=$("#needtasks");if(nt)nt.onclick=e=>{e.preventDefault();TT.filter="review";TT.page=1;TT.touched=true;showTab("tasks")}}
   const sa=$("#seeall");if(sa)sa.onclick=e=>{e.preventDefault();TT.filter="all";TT.q="";TT.page=1;TT.touched=true;showTab("tasks")};
   const tb=document.querySelector('[data-tab=tasks]');if(tb)tb.textContent="Tasks"+(q.waitingCount?" ("+q.waitingCount+" to review)":"")}
@@ -900,13 +938,13 @@ function renderRequests(list){
   const pend=list.filter(r=>r.status==="pending");document.title=(pend.length?"("+pend.length+") ":"")+"Agent Relay";
   const done=list.filter(r=>r.status!=="pending").slice(-5).reverse();
   const doneHtml=done.length?`<div class="card"><h2>Recent permission decisions</h2>${done.map(r=>`<div class="small" style="padding:2px 0">${r.status==="approved"?'<span class="ok">✓ approved</span>':'<span class="bad">✗ denied</span>'} by <b>${esc(r.decidedBy||"you")}</b>: ${esc(r.action||r.type)}${r.files&&r.files.length?" ("+esc(r.files.slice(0,3).join(", "))+")":""}${r.note?` <span class="mute">— ${esc(r.note)}</span>`:""}</div>`).join("")}</div>`:"";
-  if(!pend.length){$("#reqbox").innerHTML=doneHtml;return}
-  $("#reqbox").innerHTML=pend.map(r=>{const t=(REQ_TEXT[r.type]||REQ_TEXT.other)(r);
+  if(!pend.length){setLiveHTML("#reqbox",doneHtml);return}
+  setLiveHTML("#reqbox",pend.map(r=>{const t=(REQ_TEXT[r.type]||REQ_TEXT.other)(r);
     return `<div class="card" style="border-color:var(--warn);border-width:2px"><h2 style="color:var(--warn)">Needs your decision</h2><div class="big" style="font-size:16px">${esc(t.title)}</div>
       ${r.action?`<div style="margin-top:4px"><b>${esc(r.action)}</b>${r.why?" — "+esc(r.why):""}</div>`:""}${r.details?`<div class="small mute">${esc(r.details)}</div>`:""}
       ${r.files&&r.files.length?`<div style="margin-top:4px">${r.files.map(f=>`<code>${esc(f)}</code>`).join(" ")}</div>`:""}
       <div class="small warnc" style="margin-top:6px">${esc(t.risk)}</div>${r.task?`<div class="small mute">while working on ${esc(r.task)}</div>`:""}
-      <div class="row2" style="margin-top:8px"><input data-note="${esc(r.id)}" size="34" placeholder="Note for the AI (optional)"><button class="go" data-dec="approve" data-id="${esc(r.id)}">${esc(t.yes)}</button><button data-dec="deny" data-id="${esc(r.id)}">${esc(t.no)}</button></div></div>`}).join("")+doneHtml;
+      <div class="row2" style="margin-top:8px"><input data-note="${esc(r.id)}" size="34" placeholder="Note for the AI (optional)"><button class="go" data-dec="approve" data-id="${esc(r.id)}">${esc(t.yes)}</button><button data-dec="deny" data-id="${esc(r.id)}">${esc(t.no)}</button></div></div>`}).join("")+doneHtml);
   document.querySelectorAll("[data-dec]").forEach(b=>b.onclick=async()=>{const id=b.dataset.id,n=document.querySelector('[data-note="'+id+'"]');
     const r=await post("/api/requests/decide",{id,decision:b.dataset.dec,note:n?n.value:""});if(!r.ok)RelayDialog.show(r.error,true);tick()})}
 function render(s){
@@ -948,7 +986,7 @@ function render(s){
   }
   $("#now").innerHTML=n;
   $("#skipbase").hidden=!(s.alive&&ph&&ph.kind==="BASELINE");
-  $("#providers").innerHTML=s.providers.map(p=>{
+  setLiveHTML("#providers",s.providers.map(p=>{
     const l=p.live||{},run=l.running,w=(p.usage&&p.usage.windows)||[];
     const urows=w.map(x=>{const left=x.resetsAt?x.resetsAt-Date.now()/1000:null;return `<div class="urow" title="${esc(x.label)}${x.detail?" · "+esc(x.detail):""}${left>0?" · resets in "+fmt(left):""}"><span>${esc(x.label)}</span>${bar(x.usedPercent)}<b>${Math.round(x.usedPercent)}%</b></div>`}).join("");
     const urowsOrNone=urows||`<div class="urow urow-unavailable mute"><span>Usage</span><div class="bar" aria-hidden="true"></div><span>${p.id==="copilot"?"Checking…":"Unavailable"}</span></div>`;
@@ -964,14 +1002,25 @@ function render(s){
     return `<div class="aic" style="--c:${p.color}" title="${esc(p.note||"")}"><div class="aih"><span class="dot ${run?"on":""}"></span>${esc(p.name)}</div>
       <div class="mute small">${esc(p.role)}${model?" · "+esc(model):""}</div>
       <div class="small" style="margin-top:3px">${run?esc(l.state)+" · "+fmt(Date.now()/1000-off-l.start):'<span class="mute">idle</span>'}</div>
-      ${lastAct?`<div class="act">› ${esc(lastAct)}</div>`:""}${urowsOrNone}${reset}${lim}${fb}</div>`}).join("");
-  $("#done").innerHTML=s.done.slice().reverse().map(d=>`<li><span class="ok">✓</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="mute">nothing yet</li>';
-  $("#broke").innerHTML=s.broke.slice().reverse().map(d=>`<li><span class="bad">✗</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="ok">nothing broke this run</li>';
-  $("#next").innerHTML=(s.next||[]).map(x=>`<li>→ ${esc(x.label)} <span class="mute">(in about ${fmt(x.inSeconds)})</span></li>`).join("")||'<li class="mute">–</li>';
+      ${lastAct?`<div class="act">› ${esc(lastAct)}</div>`:""}${urowsOrNone}${reset}${lim}${fb}</div>`}).join(""));
+  setLiveHTML("#done",s.done.slice().reverse().map(d=>`<li><span class="ok">✓</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="mute">nothing yet</li>');
+  setLiveHTML("#broke",s.broke.slice().reverse().map(d=>`<li><span class="bad">✗</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="ok">nothing broke this run</li>');
+  setLiveHTML("#next",(s.next||[]).map(x=>`<li>→ ${esc(x.label)} <span class="mute">(in about ${fmt(x.inSeconds)})</span></li>`).join("")||'<li class="mute">–</li>');
   $("#queue").textContent=s.ownerQueue.length?s.ownerQueue.slice(0,12).join(" ")+(s.ownerQueue.length>12?" …":""):"";
   /* the review page link lives in the Needs you card */
   $("#idle").innerHTML=s.idleChores.map(t=>`<li>${esc(t)}</li>`).join("")||'<li class="mute">none run yet (they run while every AI is out of usage)</li>'}
-async function tick(){if(MODE!=="dash")return;try{const st=await get("/api/state");WZ=await get("/api/wizard");render(st);renderNextTasks(st);headerButtons()}catch(e){$("#status").textContent="NO DATA";$("#status").className="pill stop"}}
+let tickBusy=false;
+async function tick(){
+  if(MODE!=="dash"||tickBusy)return;
+  tickBusy=true;
+  const project=WZ?.project?.path;
+  try{
+    const [st,wizard]=await Promise.all([get("/api/state"),get("/api/wizard")]);
+    if(MODE!=="dash"||WZ?.project?.path!==project||wizard.project.path!==project)return;
+    preserveView(()=>{WZ=wizard;render(st);renderNextTasks(st);headerButtons()});
+  }catch(e){$("#status").textContent="NO DATA";$("#status").className="pill stop"}
+  finally{tickBusy=false}
+}
 
 let notificationProject="",seenRelayEvents=new Set(),nativeNotifications=false;
 const notificationButton=$("#btnnotify");
@@ -1005,8 +1054,8 @@ function renderRuntime(runtime,project){
   WORK={};calls.forEach(c=>{const id=((c.task||"").match(/^T\d+[a-z]?/)||[])[0];if(id&&c.outcome==="success"&&(c.role==="builder"||c.role==="reviewer"))(WORK[id]=WORK[id]||{})[c.role]=c});
   const phaseLabel={"notion-review-ready":"Notion review ready to resume","notion-review-in-flight":"Notion review started. If stopped, reconcile the board before retrying."}[runtime.phase]||runtime.phase||"idle";
   $("#runtime-state").textContent=runtime.supported?`Checkpoint: ${phaseLabel}${runtime.task?" · "+runtime.task:""}`:"This runner needs checkpoint integration before it can resume saved work.";
-  $("#runtime-events").innerHTML=last.map(e=>`<p class="small ${e.kind==="blocked"?"warnc":"mute"}">${esc(new Date(e.at*1000).toLocaleTimeString())} · ${esc(e.task||"")} ${esc(e.message)}</p>`).join("");
-  $("#runtime-calls").innerHTML='<thead><tr>'+['Task / role','Provider','Requested → reported model','Elapsed','Result / files'].map(text=>'<th scope="col">'+text+'</th>').join('')+'</tr></thead><tbody>'+calls.slice(-20).reverse().map(c=>`<tr><td>${esc(c.task)}<br>${esc(c.role)}</td><td>${esc(c.provider)}</td><td>${esc(c.requestedModel)} → ${esc(c.reportedModel||"not reported")}</td><td>${fmt((c.endedAt||Date.now()/1000)-c.startedAt)}</td><td>${esc(c.outcome)}${c.exitCode!=null?" ("+esc(c.exitCode)+")":""}${c.idleWarning?'<br><span class="warnc">No new output for '+fmt(c.idleSeconds)+'. May still be working.</span>':""}${(c.changedFiles||[]).length?'<details><summary>'+c.changedFiles.length+' changed files</summary>'+c.changedFiles.map(esc).join('<br>')+'</details>':""}</td></tr>`).join("")+'</tbody>';
+  setLiveHTML("#runtime-events",last.map(e=>`<p class="small ${e.kind==="blocked"?"warnc":"mute"}">${esc(new Date(e.at*1000).toLocaleTimeString())} · ${esc(e.task||"")} ${esc(e.message)}</p>`).join(""));
+  setLiveHTML("#runtime-calls",'<thead><tr>'+['Task / role','Provider','Requested → reported model','Elapsed','Result / files'].map(text=>'<th scope="col">'+text+'</th>').join('')+'</tr></thead><tbody>'+calls.slice(-20).reverse().map(c=>`<tr><td>${esc(c.task)}<br>${esc(c.role)}</td><td>${esc(c.provider)}</td><td>${esc(c.requestedModel)} → ${esc(c.reportedModel||"not reported")}</td><td>${fmt((c.endedAt||Date.now()/1000)-c.startedAt)}</td><td>${esc(c.outcome)}${c.exitCode!=null?" ("+esc(c.exitCode)+")":""}${c.idleWarning?'<br><span class="warnc">No new output for '+fmt(c.idleSeconds)+'. May still be working.</span>':""}${(c.changedFiles||[]).length?'<details data-keep-key="'+esc(c.id||c.task+'-'+c.role)+'"><summary>'+c.changedFiles.length+' changed files</summary>'+c.changedFiles.map(esc).join('<br>')+'</details>':""}</td></tr>`).join("")+'</tbody>');
   if(notificationProject!==project){notificationProject=project;seenRelayEvents=new Set(events.map(e=>e.id));$("#runtime-notice").textContent="";return}
   for(const event of events){if(seenRelayEvents.has(event.id))continue;seenRelayEvents.add(event.id);
     if(!["blocked","needs_review","task_done","review_clip"].includes(event.kind))continue;
@@ -1258,6 +1307,15 @@ $("#ov-start").onclick=()=>$("#btnstart").onclick();
 $("#ov-stop").onclick=()=>$("#btnstop").onclick();$("#skipbase").onclick=skipBaseline;
 $("#btnnew").onclick=async()=>{if(!await RelayDialog.ask({heading:"Switch projects?",detail:"Your tasks are saved. Any active Relay worker keeps running.",action:"Switch projects"}))return;
   await post("/api/project/forget");MODE="setup";STEP=2;JOB=null;FORM={name:"",idea:"",stack:"",root:FORM.root,host:"local",remote:false,prov:FORM.prov,model:"",effort:"",mode:"new",existPath:"",taskMode:"none",taskPath:"",taskText:"",goal:""};WZ=await get("/api/wizard");apply()};
+get("/api/project/windows").then(result=>{$("#btnopenproject").hidden=!result.supported}).catch(()=>{});
+$("#btnopenproject").onclick=async()=>{
+  const button=$("#btnopenproject");button.disabled=true;
+  try{
+    const result=await post("/api/project/open-window",{});
+    if(!result.ok)RelayDialog.show(result.error||"Could not open another project.",true);
+  }catch{RelayDialog.show("Could not open another project window. Try again.",true)}
+  finally{button.disabled=false}
+};
 fetch("/api/about").then(r=>r.json()).then(a=>{const b=$("#btnabout");b.textContent="v"+a.version;b.setAttribute("aria-label","About Agent Relay, version "+a.version)}).catch(()=>{});$("#btnabout").onclick=showAbout;
 $("#btnquit").onclick=async()=>{if(await RelayDialog.ask({heading:"Close Agent Relay?",detail:"Any active Relay worker keeps running.",action:"Close app"})){await post("/api/quit");document.body.innerHTML='<main><div class="card">Agent Relay has closed. You can close this tab.</div></main>'}};
 setInterval(()=>{$("#clock").textContent=new Date().toLocaleTimeString();if(MODE==="dash")tick()},3000);
