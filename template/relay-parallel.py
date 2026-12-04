@@ -5,6 +5,9 @@
   python relay-parallel.py prompt [repo] "<workers>"    the text sent to the dispatcher (candidates, builders, the reply format)
   python relay-parallel.py plan [repo] "<workers>"      read the dispatcher's reply on stdin; print one 'TASK|builder' line per valid lane (exit 1: fewer than two)
   python relay-parallel.py task [repo] T05              print the body of CURRENT_TASK.md for that task
+  python relay-parallel.py side-count [repo] "<main task>"                    how many other tasks could start now, beside the one a builder is already working
+  python relay-parallel.py side-prompt [repo] "<workers>" "<main task>"       the text for the dispatcher: give the idle builders tasks beside the main one
+  python relay-parallel.py side-plan [repo] "<workers>" "<main task>"         its reply on stdin; one 'TASK|builder' line per valid side lane (one lane is enough)
 
 The dispatcher chooses; this script only refuses what is unsafe to run together: a task that is not open, parked for the person, or waiting on an
 unfinished task it names ('Depends on T10, T97'), a builder that is not allowed, two lanes for one builder or one task. The dispatcher's own
@@ -35,7 +38,7 @@ def depends_on(task):
     return sorted(found, key=pick.key)
 
 
-def candidates(repo):
+def candidates(repo, exclude=()):
     repo = pathlib.Path(repo)
     runtime = pick.runtime_state(repo)
     tasks = sorted(pick.load(repo), key=lambda task: pick.scheduling(task, runtime))
@@ -43,7 +46,7 @@ def candidates(repo):
     state = {t["id"]: t["state"] for t in tasks}
     out = []
     for t in tasks:
-        if not pick.eligible(t) or t["id"] in parked: continue
+        if not pick.eligible(t) or t["id"] in parked or t["id"] in exclude: continue
         if t["parallelFailures"] >= 2: continue
         blockers = [d for d in depends_on(t) if state.get(d) == "todo"]
         if blockers: continue
@@ -82,6 +85,40 @@ def prompt(repo, workers):
               "Do not write code and do not edit any file. Reply with ONLY one JSON object, no other text:",
               '{"lanes": [{"task": "T05", "builder": "%s"}, {"task": "T07", "builder": "%s"}], "reason": "one sentence"}' % (workers[0], workers[-1])]
     return "\n".join(lines)
+
+
+def side_prompt(repo, workers, main_task):
+    rows = candidates(repo, exclude=(main_task,))
+    lines = ["PARALLEL ROUND (SIDE LANES). You are the dispatcher. One builder is already working on %s in the main copy of the repository." % main_task,
+             "Other builders are idle. Idle builders you may use (at most one task each): " + ", ".join(workers) + ".",
+             "Open tasks that could start now, not counting %s (continuing tasks first, then numeric order):" % main_task]
+    for r in rows:
+        lines.append("- %s | %s | open AUTO gates: %s%s%s" % (r["id"], r["title"], r["openGates"],
+                     " | depends on: " + ", ".join(r["depends"]) if r["depends"] else "", " | planner suggests: " + r["rec"] if r["rec"] else ""))
+    lines += ["",
+              "Choose between 1 and %d of these tasks for the idle builders, only tasks that will not get in the way of %s:" % (len(workers), main_task),
+              "  - they must not edit the same files as %s or depend on its result (read the task files if the titles are not enough);" % main_task,
+              "  - prefer small, well-defined tasks; when unsure, choose fewer; never choose a task that needs a decision from the person;",
+              "  - give each task to a different builder. Builders may only be: " + ", ".join(workers) + ".",
+              "Do not write code and do not edit any file. Reply with ONLY one JSON object, no other text:",
+              '{"lanes": [{"task": "T07", "builder": "%s"}], "reason": "one sentence"}' % workers[0]]
+    return "\n".join(lines)
+
+
+def side_plan(repo, workers, main_task, reply):
+    allowed = [w for w in workers if w in ("codex", "copilot", "opencode")]
+    obj = extract_json(reply)
+    if not obj: return []
+    open_now = {c["id"] for c in candidates(repo, exclude=(main_task,))}
+    lanes, used_tasks, used_builders = [], set(), set()
+    for lane in obj["lanes"]:
+        if not isinstance(lane, dict): continue
+        task, builder = str(lane.get("task", "")).strip(), str(lane.get("builder", "")).strip().lower()
+        if task not in open_now or builder not in allowed or task == main_task: continue
+        if task in used_tasks or builder in used_builders: continue
+        lanes.append((task, builder)); used_tasks.add(task); used_builders.add(builder)
+        if len(lanes) >= len(allowed): break
+    return lanes
 
 
 def extract_json(text):
@@ -129,6 +166,12 @@ def main(argv):
     elif cmd == "prompt": print(prompt(repo, (argv[3] if len(argv) > 3 else "codex copilot opencode").split()))
     elif cmd == "plan":
         lanes = plan(repo, (argv[3] if len(argv) > 3 else "codex copilot opencode").split(), sys.stdin.read())
+        for task, builder in lanes: print("%s|%s" % (task, builder))
+        return 0 if lanes else 1
+    elif cmd == "side-count": print(len(candidates(repo, exclude=((argv[3] if len(argv) > 3 else ""),))))
+    elif cmd == "side-prompt": print(side_prompt(repo, (argv[3] if len(argv) > 3 else "").split(), argv[4] if len(argv) > 4 else ""))
+    elif cmd == "side-plan":
+        lanes = side_plan(repo, (argv[3] if len(argv) > 3 else "").split(), argv[4] if len(argv) > 4 else "", sys.stdin.read())
         for task, builder in lanes: print("%s|%s" % (task, builder))
         return 0 if lanes else 1
     elif cmd == "task":

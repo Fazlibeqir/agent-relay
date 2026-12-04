@@ -32,6 +32,11 @@ DEFAULTS = {
     # merging, testing and review still go one at a time. Only relay-files.sh projects support it.
     "mode": "serial",
     "parallel": {"workers": ["codex", "copilot", "opencode"]},
+    # sideLanes: while ONE builder works a task, the other builders (the parallel workers) may take other tasks the dispatcher hands them, each in its own
+    # worktree; they are merged, tested and reviewed one at a time after the main task. Only in parallel mode.
+    #   mode "low-usage" (default): only when the main builder is at or above nearLimit, so the work goes on while it cannot.  "always": whenever a builder is idle.  "off".
+    #   max: side lanes at most.  waitMinutes: how long a side lane may build (it is stopped after that).
+    "sideLanes": {"mode": "low-usage", "max": 2, "waitMinutes": 60},
     "fallbackMaxPerDay": 10,
     # nearLimit: move to the next AI BEFORE one runs out. When Claude or Codex reports a usage window at or above this share (0.9 = 90%) that has not reset yet,
     # the relay tries the other AIs first and uses that one only when none of them can. 0 turns it off. Only what the tool itself reported is used.
@@ -111,6 +116,9 @@ def load(path):
     par = raw.get("parallel")
     if isinstance(par, dict): cfg["parallel"] = {**cfg["parallel"], **par}
     elif par is not None: problems["errors"].append("parallel must be an object")
+    side = raw.get("sideLanes")
+    if isinstance(side, dict): cfg["sideLanes"] = {**cfg["sideLanes"], **side}
+    elif side is not None: problems["errors"].append("sideLanes must be an object")
     cfg["models"].update(raw.get("models") or {})
     for key in ("capabilities", "limits"):
         if key in raw:
@@ -179,6 +187,11 @@ def validate(cfg, problems):
     if not isinstance(workers, list) or any(w not in ("codex", "copilot", "opencode") for w in workers):
         errs.append("parallel.workers must list codex, copilot and opencode (Claude plans and reviews; it does not build in parallel)")
     elif len(workers) != len(set(workers)): errs.append("parallel.workers contains duplicate providers")
+    side = cfg["sideLanes"]
+    if side.get("mode") not in ("off", "low-usage", "always"): errs.append("sideLanes.mode must be off, low-usage or always")
+    for key, low, high in (("max", 1, 3), ("waitMinutes", 5, 240)):
+        v = side.get(key)
+        if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high: errs.append("sideLanes.%s must be a whole number from %d to %d" % (key, low, high))
     for k, v in cfg["models"].items():
         if not isinstance(v, str) or not SAFE.match(v): errs.append(f"models.{k} has characters that are not allowed")
     for provider, capabilities in cfg["capabilities"].items():
@@ -229,6 +242,9 @@ def shell(path):
     out.append(f"S_MODE='{cfg['mode']}'")
     out.append(f"S_SOLO='{1 if cfg.get('solo') is True else 0}'")
     out.append(f"S_PARALLEL_WORKERS='{' '.join(cfg['parallel']['workers'])}'")
+    out.append(f"S_SIDE_MODE='{cfg['sideLanes']['mode']}'")
+    out.append(f"S_SIDE_MAX='{cfg['sideLanes']['max']}'")
+    out.append(f"S_SIDE_WAIT='{cfg['sideLanes']['waitMinutes']}'")
     out.append(f"S_COPILOT_MODEL='{cfg['models']['copilot']}'")
     out.append(f"S_OPENCODE_MODEL='{cfg['models']['opencode']}'")
     out.append(f"S_ADVISOR='{cfg['models']['advisor']}'")

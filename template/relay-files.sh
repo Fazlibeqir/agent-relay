@@ -408,6 +408,7 @@ while true; do
       log "round $round — $BUILDER_DESC"
       log "round $round — $task — $BUILDER_WHO building"
       before=$(git rev-parse HEAD)
+      if declare -F side_start >/dev/null; then side_start; fi        # idle builders may take other tasks meanwhile (settings: sideLanes)
       builder_run "${BUILD_PROMPT/"$BUILD_ROLE_DEFAULT"/"$(role_text builder "$BUILD_ROLE_DEFAULT")"}
 $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocked "Builder could not finish $task"; exit 1; }
       builder_said=$(tail -n 40 <<<"$LAST_OUT")
@@ -443,4 +444,5 @@ $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocke
     stalls=$((stalls + 1)); log "no new commits from the builder this round ($stalls of $MAX_STALLS)"
     if [ "$stalls" -ge "$MAX_STALLS" ]; then log "stalled: $MAX_STALLS rounds in a row without a new commit — stopping"; exit 2; fi
   else stalls=0; fi
+  if declare -F side_finish >/dev/null; then side_finish; fi        # after the stall count: merging a side lane changes before/after
 done

@@ -68,11 +68,28 @@ par_plan() {  # par_plan "<workers>": ask the dispatcher; the validated lanes ('
 }
 
 par_prepare() {  # par_prepare <id> <dir> <branch>: a worktree on a new branch at HEAD, with the task as its CURRENT_TASK.md (and earlier review feedback)
+  local main; main=$(pwd -P)
   par_cleanup_lane "$1"
   mkdir -p "$(dirname "$2")" || return 1
   git worktree add -q -b "$3" "$2" HEAD >/dev/null 2>&1 || return 1
   python relay-parallel.py task . "$1" > "$2/$TASK_FILE" || return 1
   if [ -f ".relay/lane-feedback/$1.md" ]; then cp ".relay/lane-feedback/$1.md" "$2/$REVIEW_FILE"; fi
+  # an AI that stopped on its usage limit while it built this task left its edits and its session: the next builder carries on from there
+  if [ -f ".relay/handoff/$1.patch" ]; then
+    if (cd "$2" && git apply --3way --whitespace=nowarn "$main/.relay/handoff/$1.patch") >/dev/null 2>&1; then log "round $round — $1: the unfinished edits of the AI that ran out of usage are in its worktree"
+    else log "round $round — $1: the unfinished edits of the AI that ran out of usage no longer apply; the builder starts from the task"; fi
+  fi
+  if [ -f ".relay/handoff/$1.md" ]; then { [ ! -f "$2/$REVIEW_FILE" ] || { cat "$2/$REVIEW_FILE"; echo; }; cat ".relay/handoff/$1.md"; } > "$2/.handoff.tmp" && mv "$2/.handoff.tmp" "$2/$REVIEW_FILE"; fi
+  return 0
+}
+
+par_lane_handoff() {  # par_lane_handoff <id> <provider>: runs in the lane. A lane that hit its usage limit keeps its session and unfinished edits for the next builder of the task
+  local d="${RELAY_LIVE_DIR:-.}/.relay/handoff"
+  mkdir -p "$d" 2>/dev/null || return 0
+  handoff_text "$2" . > "$d/$1.md" 2>/dev/null
+  git add -A >/dev/null 2>&1; git diff --cached --binary HEAD > "$d/$1.patch" 2>/dev/null
+  [ -s "$d/$1.patch" ] || rm -f "$d/$1.patch"
+  [ -s "$d/$1.md" ] || rm -f "$d/$1.md"
   return 0
 }
 
@@ -80,7 +97,7 @@ par_lane_build() {  # par_lane_build <id> <provider> <dir> <main log>: runs in a
   local id=$1 prov=$2 dir=$3 main_log=$4 rc=0 prompt common own
   cd "$dir" || exit 70
   log() { echo "[$(date '+%F %T')] [$id] $*" | tee -a "$main_log"; }
-  limit_sleep() { exit 75; }          # a builder out of usage ends its lane; the round goes on without it
+  limit_sleep() { par_lane_handoff "$id" "$prov"; exit 75; }          # a builder out of usage ends its lane (keeping its session for the next builder); the round goes on without it
   fallback_build() { return 1; }      # never borrow another lane's builder
   # the project's checkpoint runtime belongs to the main tree (its own state, one task at a time): a lane's checkout may hold a copy of the script, which must stay inert.
   # The relay records the lane's build in the real runtime when it merges the lane.
@@ -94,7 +111,7 @@ par_lane_build() {  # par_lane_build <id> <provider> <dir> <main log>: runs in a
   prompt=${prompt//"Run that command yourself before you finish and fix every failure."/"Other builders work at the same time on other tasks, so do NOT run the whole suite: run only the checks for the gates you changed (the relay runs the full suite after merging your work) and fix every failure."}
   ROLE_NOW=builder; : > relay-builder.identity; rm -f "$COMMIT_FILE"; LAST_OUT=""
   if [ "$prov" = codex ]; then codex_pick; codex_run "$prompt"; rc=$?
-  else tool_run "$prov" "$prompt" auto; rc=$?; [ "$rc" -ne 2 ] || rc=75; fi
+  else tool_run "$prov" "$prompt" auto; rc=$?; [ "$rc" -ne 2 ] || { rc=75; par_lane_handoff "$id" "$prov"; }; fi
   tail -n 40 <<<"$LAST_OUT" > .relay-lane-said
   [ "$rc" -eq 0 ] || log "$prov ended with exit $rc"
   exit "$rc"
@@ -173,7 +190,61 @@ par_integrate() {  # par_integrate <id> <provider> <dir> <branch> <rc>: merge, t
   if [ -f "$TASK_FILE" ]; then   # open AUTO gates remain: the feedback goes to the next lane of this task, which starts from a fresh round
     if [ -f "$REVIEW_FILE" ]; then cp "$REVIEW_FILE" ".relay/lane-feedback/$id.md"; fi
     par_return "$id"
-  else rm -f ".relay/lane-feedback/$id.md" ".relay/lane-fails/$id"; fi
+  else rm -f ".relay/lane-feedback/$id.md" ".relay/lane-fails/$id" ".relay/handoff/$id.md" ".relay/handoff/$id.patch"; fi
+  return 0
+}
+
+# ---- side lanes: while ONE builder works a task in the main copy, idle builders take other tasks (settings: sideLanes) -------------------------------------
+# side_start runs just before the main builder starts; side_finish runs after the main task is reviewed and merges, tests and reviews each side lane one at a time.
+# The main builder is never waited for here and never slowed down: the lanes build in their own worktrees, and the suite runs only when the main round is over.
+SIDE_PIDS=(); SIDE_IDS=(); SIDE_PROVS=(); SIDE_DIRS=(); SIDE_BRANCHES=()
+
+side_start() {
+  SIDE_PIDS=(); SIDE_IDS=(); SIDE_PROVS=(); SIDE_DIRS=(); SIDE_BRANCHES=()
+  [ "${S_MODE:-serial}" = parallel ] || return 0
+  local mode=${S_SIDE_MODE:-low-usage} max=${S_SIDE_MAX:-2} main main_id=${task%% *} w workers="" count=0 line lanes=() id prov dir branch prompt
+  [ "$mode" != off ] && [ -n "${TEST_CMD:-}" ] || return 0
+  main=${TASK_BUILDER_PROVIDER:-${S_BUILDER_PROVIDER:-codex}}
+  if [ "$mode" = low-usage ] && ! provider_near "$main"; then return 0; fi                   # the main builder has enough usage: it goes on alone
+  if provider_near claude; then log "round $round — side lanes skipped: Claude (the dispatcher and reviewer) is close to its limit"; return 0; fi
+  for w in $(par_workers); do
+    [ "$w" = "$main" ] && continue
+    count=$((count + 1)); [ "$count" -le "$max" ] && workers="$workers $w"
+  done
+  workers=${workers# }
+  [ -n "$workers" ] || return 0
+  [ "$(python relay-parallel.py side-count . "$main_id" | tr -d '\r')" -ge 1 ] || return 0
+  mkdir -p .relay; : > .relay/side-plan.txt
+  prompt=$(python relay-parallel.py side-prompt . "$workers" "$main_id" | tr -d '\r') || return 0
+  LAST_OUT=""
+  claude_run dispatcher "$prompt" || { log "round $round — side lanes: the dispatcher could not plan"; return 0; }
+  printf '%s' "$LAST_OUT" | python relay-parallel.py side-plan . "$workers" "$main_id" | tr -d '\r' > .relay/side-plan.txt
+  [ -s .relay/side-plan.txt ] || { log "round $round — side lanes: nothing to hand to $workers beside $task"; return 0; }
+  par_sweep
+  mapfile -t lanes < .relay/side-plan.txt
+  for line in "${lanes[@]}"; do
+    line=${line%$'\r'}; id=${line%%|*}; prov=${line##*|}
+    dir="$(par_lanes_root)/$id"; branch=$(par_branch "$id")
+    if ! par_prepare "$id" "$dir" "$branch"; then log "round $round — side lane $id: could not prepare its worktree"; par_cleanup_lane "$id"; continue; fi
+    [ "$prov" = codex ] || par_count_call "$prov"
+    log "round $round — side lane: $id goes to $prov while $main builds $task ($mode)"
+    ( RELAY_LIVE_DIR="$PWD" AGENT_TIMEOUT=$(( ${S_SIDE_WAIT:-60} * 60 )) par_lane_build "$id" "$prov" "$dir" "$PWD/$LOG" ) &
+    SIDE_PIDS+=($!); SIDE_IDS+=("$id"); SIDE_PROVS+=("$prov"); SIDE_DIRS+=("$dir"); SIDE_BRANCHES+=("$branch")
+  done
+  return 0
+}
+
+side_finish() {
+  local i rc merged=0
+  [ "${#SIDE_PIDS[@]}" -gt 0 ] || return 0
+  log "round $round — waiting for ${#SIDE_PIDS[@]} side lane(s), then each is merged, tested and reviewed on its own"
+  for i in "${!SIDE_PIDS[@]}"; do
+    wait "${SIDE_PIDS[$i]}"; rc=$?
+    if par_integrate "${SIDE_IDS[$i]}" "${SIDE_PROVS[$i]}" "${SIDE_DIRS[$i]}" "${SIDE_BRANCHES[$i]}" "$rc"; then merged=$((merged + 1)); fi
+    par_cleanup_lane "${SIDE_IDS[$i]}"
+  done
+  if [ "$merged" -gt 0 ]; then stalls=0; fi
+  SIDE_PIDS=(); SIDE_IDS=(); SIDE_PROVS=(); SIDE_DIRS=(); SIDE_BRANCHES=()
   return 0
 }
 

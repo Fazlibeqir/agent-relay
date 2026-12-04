@@ -220,7 +220,21 @@ tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
   return 0
 }
 
+LIMITED_TOOL=""
+handoff_text() {  # handoff_text <tool> [dir]: what an AI that stopped on its usage limit had done so far, for the AI that finishes the task
+  local tool=$1 dir=${2:-.} live changed
+  live="${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$tool.log"
+  changed=$(cd "$dir" && git status --short 2>/dev/null | head -n 40)
+  [ -s "$live" ] || [ -n "$changed" ] || return 0
+  printf '%s\n' "HANDOFF: $tool stopped on its usage limit before it finished this task. Do NOT start over. The checkout already holds what it did (uncommitted edits): read them with git status and git diff, check them against the task and finish what is left. Below is the end of $tool's own session output, then the files it had changed."
+  printf '%s\n' "--- start of the session output of $tool ---"
+  tail -c 6000 "$live" 2>/dev/null | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' | tr -d '\r'
+  printf '\n%s\n%s\n' "--- end of the session output of $tool ---" "Files changed so far:"
+  printf '%s\n' "${changed:-(none yet)}"
+}
+
 provider_limited() {
+  LIMITED_TOOL=$1
   local wait_s
   wait_s=$(limit_wait "$2")
   printf '%s\n' "$(( $(date +%s) + wait_s ))" > "relay-provider-$1$([ "$ACCT_TOOL" = "$1" ] && [ -n "$ACCT_ID" ] && printf '@%s' "$ACCT_ID").limit"
@@ -260,7 +274,7 @@ provider_near() {  # 0 when the tool reported usage at or above nearLimit in a w
 
 
 fallback_build() {  # fallback_build <prompt> [reason] — 0 when some fallback ran the build (the caller then skips the sleep), 1 when none could
-  local prompt=$1 why=${2:-is out of usage} tool cnt_file day n chain max rc
+  local base=$1 prompt=$1 why=${2:-is out of usage} tool cnt_file day n chain max rc hand=""
   chain="${FALLBACKS-$S_FALLBACKS}"; max="${FALLBACK_MAX_PER_DAY:-$S_FALLBACK_MAX}"
   for tool in $chain; do
     [ "$tool" = "$S_BUILDER_PROVIDER" ] && continue
@@ -269,6 +283,10 @@ fallback_build() {  # fallback_build <prompt> [reason] — 0 when some fallback 
     [ -f "$cnt_file" ] && [ "$(head -n 1 "$cnt_file")" = "$day" ] && n=$(sed -n 2p "$cnt_file")
     if [ "${n:-0}" -ge "$max" ]; then log "fallback $tool skipped: $n builds today (max $max)"; continue; fi
     log "$S_BUILDER_PROVIDER $why — fallback builder: $tool, build $((n+1)) of $max today"
+    prompt=$base
+    if [ -n "$LIMITED_TOOL" ] && [ "$LIMITED_TOOL" != "$tool" ]; then       # the AI that ran out of usage hands over its session and its unfinished edits
+      hand=$(handoff_text "$LIMITED_TOOL"); [ -z "$hand" ] || { prompt=$base$'\n\n'$hand; log "the session of $LIMITED_TOOL goes along to $tool"; }
+    fi
     tool_run "$tool" "$prompt" auto; rc=$?
     if [ "$rc" -eq 1 ]; then log "fallback $tool skipped: not installed"; continue; fi
     if [ "$rc" -eq 4 ]; then log "fallback $tool skipped: routing policy"; continue; fi
@@ -282,6 +300,7 @@ fallback_build() {  # fallback_build <prompt> [reason] — 0 when some fallback 
 
 builder_run() {  # builder_run <prompt> — the builder role (settings), then the fallback chain, then a wait for the reset
   local rc
+  LIMITED_TOOL=""
   cfg_load; ROLE_NOW=builder
   : > relay-builder.identity
   if provider_near "$S_BUILDER_PROVIDER"; then
