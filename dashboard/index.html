@@ -40,6 +40,9 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 #btnlaunch{font-weight:650;padding:6px 16px}
 #launchdlg{width:min(520px,calc(100% - 32px))}#launchdlg .nrow{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}#launchdlg .nrow:last-of-type{border:0}#launchdlg .nrow .nn{flex:1;min-width:0}#launchdlg .nrow .nn b{font-size:14px}
 #launchdlg .why{margin:0 0 10px}
+.runset{margin-top:10px}.runset>summary{cursor:pointer;font-size:13px;color:var(--mute);list-style:none}.runset>summary::-webkit-details-marker{display:none}.runset>summary::before{content:"\25B8 ";}.runset[open]>summary::before{content:"\25BE ";}.runset[open]>summary{margin-bottom:6px}
+.nowmeta{margin-top:4px}
+.technical-details>summary .mute{margin-left:8px}
 .sdot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}.sdot.up{background:var(--ok)}.sdot.wait{background:var(--warn);animation:p 1.2s infinite}
 .lv{margin-bottom:12px;overflow:hidden;border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
 .lv-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.lv-head h2{margin:0;color:var(--ink);font-size:14px}.lv-sum{font-size:13px;font-weight:600;flex:1}
@@ -187,16 +190,18 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 
   <div id="tab-overview">
     <div class="card" style="margin-bottom:10px"><div class="row2" style="justify-content:space-between;align-items:center;margin-bottom:6px"><h2 style="margin:0">Now</h2><span class="row2" id="nowactions"><button id="skipbase" hidden title="Skip the baseline test run. The first round runs the full suite instead.">Skip baseline</button><button id="ov-start" hidden class="go">Start relay</button><button id="ov-stop" hidden>Stop relay</button></span></div><div id="now">Loading project…</div><ul id="next" class="chips"></ul>
+      <details class="runset" id="runset" hidden><summary>Run settings <span id="runsetsum" class="mute"></span></summary>
       <div id="modebox" class="row2" style="margin-top:10px" hidden><b class="small">Work mode</b>
         <button class="chip" id="mode-serial" data-mode="serial" aria-pressed="true" title="Build one task, test it, review it, then the next">One task at a time</button><button class="chip" id="mode-parallel" data-mode="parallel" aria-pressed="false" title="Several AIs build different tasks at the same time; the primary AI plans and reviews">In parallel</button>
         <span id="mode-note" class="mute small" role="status"></span></div>
       <div id="unstickbox" class="row2 small mute" style="margin-top:8px" hidden><label for="unstickmin">If a test run prints nothing for</label>
         <select id="unstickmin" style="width:auto"><option value="0">never (do nothing)</option><option value="10">10 minutes</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select>
         <span>the app ends that run and the builder fixes the cause.</span><span id="unsticklast" role="status"></span></div>
+      </details>
       <div class="row2" style="margin-top:10px"><button id="workspace-add" hidden>Add a task</button><button id="workspace-plan" hidden>Plan with AI</button><button id="workspace-configure" hidden>Configure local runner</button></div>
     </div>
     <div class="card lv" id="liveview" aria-label="Live view of who is doing what"><div class="lv-head"><h2>Live view</h2><span id="lv-live" class="lv-live" hidden>LIVE</span><span id="lv-sum" class="lv-sum" role="status"></span><button id="lv-toggle" class="lv-hide" aria-expanded="true" aria-controls="lv-body">Hide</button></div><div id="lv-body"><div id="lv-flow" class="lv-flow"></div><div id="lv-log" class="lv-log" role="log" aria-live="off"></div></div></div>
-    <details class="technical-details" open><summary>Technical details</summary>
+    <details class="technical-details"><summary>Technical details <span class="mute small">AI usage, task activity and recovery</span></summary>
       <div class="aigrid" id="providers"></div>
       <div class="small" style="margin:6px 0 14px"><a href="https://claude.ai/settings/usage" data-ext="https://claude.ai/settings/usage">View Claude plan usage</a></div>
       <div class="card"><h2>Task activity and recovery</h2>
@@ -1151,9 +1156,12 @@ function render(s){
           const usual=l.expected?(l.low!=null&&l.high-l.low>0.25*l.expected?"usually "+fmt(l.low)+" to "+fmt(l.high):"usually about "+fmt(l.expected)):"no history yet";
           const st=l.done?"done in "+fmt(el)+" ("+usual+")":(l.expected&&el>l.expected?"working, "+fmt(el)+" so far, longer than usual ("+usual+")":"working, "+fmt(el)+" so far ("+usual+")");
           return`<li>${who}: ${st}</li>`}).join("")+`</ul>`}
-      if(s.roundDoneIn!=null&&(s.roundDoneIn>0||!ph.estimate||el<ph.estimate))n+=`<div class="mute">${s.roundDoneIn>0?"Estimated round time left: "+fmt(s.roundDoneIn):"Round is taking longer than usual"}${s.lanesLeft?" (then "+s.lanesLeft+" more "+(s.lanesLeft>1?"lanes":"lane")+" to test and review)":""}</div>`;
+      const meta=[];
+      if(s.roundDoneIn!=null&&(s.roundDoneIn>0||!ph.estimate||el<ph.estimate))meta.push(s.roundDoneIn>0?"Round: "+fmt(s.roundDoneIn)+" left"+(s.lanesLeft?" (then "+s.lanesLeft+" more "+(s.lanesLeft>1?"lanes":"lane")+" to test and review)":""):"Round is taking longer than usual");
+      if(ph.checks?.done)meta.push("Checks "+ph.checks.done+(ph.checks.total?" of about "+ph.checks.total:"")+(ph.checks.label?" · now: "+esc(ph.checks.label):""));
+      if(meta.length)n+=`<div class="mute small nowmeta">${meta.join(" · ")}</div>`;
       if(ph.quiet)n+=`<div class="warnc">No test output for ${fmt(ph.quiet)}. A test may be stuck${ph.checks&&ph.checks.label?" at "+esc(ph.checks.label):""}. <button data-unstick="1">Investigate and fix</button></div>`;
-      if(ph.checks?.done)n+=`<div class="mute">Checks started: ${ph.checks.done}${ph.checks.total?" · usual run: "+ph.checks.total:""}${ph.checks.label?" · Current: "+esc(ph.checks.label):""}</div>`}
+      }
   }else n=s.alive?"starting…":"The relay is not running. Press Start.";
   if(WZ.project.localWorkspace&&(!WZ.project.hasPlan||!WZ.project.testCommand)){
     n='<div class="big">Your task list is ready</div><div class="mute">Add work in your own words. Use Plan with AI when you’re ready to prepare the build.</div>';
@@ -1182,7 +1190,7 @@ function render(s){
   renderLive(s);
   setLiveHTML("#done",s.done.slice().reverse().map(d=>`<li><span class="ok">✓</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="mute">nothing yet</li>');
   setLiveHTML("#broke",s.broke.slice().reverse().map(d=>`<li><span class="bad">✗</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="ok">nothing broke this run</li>');
-  setLiveHTML("#next",(s.next||[]).map(x=>`<li>→ ${esc(x.label)} <span class="mute">(in about ${fmt(x.inSeconds)})</span></li>`).join("")||'<li class="mute">–</li>');
+  setLiveHTML("#next",(s.next||[]).map(x=>`<li>→ ${esc(x.label)} <span class="mute">(in about ${fmt(x.inSeconds)})</span></li>`).join("")||"");$("#next").hidden=!(s.next||[]).length;
   $("#queue").textContent=s.ownerQueue.length?s.ownerQueue.slice(0,12).join(" ")+(s.ownerQueue.length>12?" …":""):"";
   /* the review page link lives in the Needs you card */
   $("#idle").innerHTML=s.idleChores.map(t=>`<li>${esc(t)}</li>`).join("")||'<li class="mute">none run yet (they run while every AI is out of usage)</li>'}
@@ -1350,6 +1358,7 @@ function workLine(id){const w=WORK[id];if(!w||!(w.builder||w.reviewer))return"";
 function drawMode(mode,lanes){
   const p=(WZ&&WZ.project)||{},box=$("#modebox");if(!box)return;
   box.hidden=MODE!=="dash";
+  const rs=$("#runset");if(rs){rs.hidden=MODE!=="dash";$("#runsetsum").textContent="· "+(mode==="parallel"?"in parallel":"one task at a time")}
   const par=p.parallel||{available:false,reason:""};
   document.querySelectorAll("#modebox .chip").forEach(b=>{const on=b.dataset.mode===mode;b.classList.toggle("on",on);b.setAttribute("aria-pressed",on)});
   $("#mode-parallel").disabled=!par.available&&mode!=="parallel";
