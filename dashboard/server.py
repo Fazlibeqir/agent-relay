@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 import about
 import accounts
 import appapi
+import launcher
 import appupdate
 import services
 import harness
@@ -1031,6 +1032,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = phone.tailscale_serve(act == "on")
                     return reply(r, 200 if r.get("ok") or r.get("needsEnable") else 400)
                 return reply({"ok": False, "error": "unknown action"}, 400)
+            if path == "/api/project/launch":
+                if self.relay is None: return reply({"ok": False, "error": "Open a project first."}, 400)
+                ok, message = launcher.launch(self.relay, appapi._test_command(self.relay))
+                return reply({"ok": ok, "message": message} if ok else {"ok": False, "error": message}, 200 if ok else 400)
             if path.startswith("/api/accounts/"):
                 tool, ident = str(body.get("tool", "")), str(body.get("id", ""))
                 try:
@@ -1382,6 +1387,9 @@ class Handler(BaseHTTPRequestHandler):
                 from urllib.parse import parse_qs, urlsplit
                 q = parse_qs(urlsplit(self.path).query)
                 return reply({"accounts": accounts.listing(check=(q.get("check") or ["1"])[0] != "0", fresh=(q.get("fresh") or ["0"])[0] == "1")})
+            if p.split("?", 1)[0] == "/api/project/launch":
+                if self.relay is None: return reply({"available": False, "needs": []})
+                return reply(launcher.plan(self.relay, appapi._test_command(self.relay), quick="quick=1" in p))
             if p == "/api/services": return reply({"services": services.status(self.relay)})
             if p == "/api/requests": return reply({"requests": appapi.list_requests(self.relay) if self.relay else []})
             if p == "/api/docs":
