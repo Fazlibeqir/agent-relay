@@ -93,8 +93,9 @@ run() {  # run <label> <prompt> <command...> — the prompt goes in on stdin; re
     fi
     date +%s > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
     roles_snapshot
+    acct_pick "$label"
     local t0; t0=$(date +%s)
-    printf '%s\n' "$prompt" | timeout --kill-after=60 "${AGENT_TIMEOUT:-$S_AGENT_TIMEOUT}" "$@" > "$live" 2>&1; rc=${PIPESTATUS[1]}
+    printf '%s\n' "$prompt" | env ${ACCT_ENV[@]+"${ACCT_ENV[@]}"} timeout --kill-after=60 "${AGENT_TIMEOUT:-$S_AGENT_TIMEOUT}" "$@" > "$live" 2>&1; rc=${PIPESTATUS[1]}
     roles_guard
     usage_record "$label" "$t0" "$live"
     echo 0 > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$label.start"
@@ -105,6 +106,7 @@ run() {  # run <label> <prompt> <command...> — the prompt goes in on stdin; re
     if [ "${ROLE_NOW:-}" = builder ]; then printf '%s|%s\n' "$label" "${CODEX_PICK_MODEL:-auto}" >> relay-builder.identity; fi
     if tail -n 8 <<<"$out" | grep -qiE "$LIMIT_RE"; then
       provider_limited "$label" "$(tail -n 8 <<<"$out")"
+      if acct_switch "$label"; then continue; fi                                          # another account of the same tool goes first
       if [ "${ROLE_NOW:-}" = builder ] && fallback_build "$prompt"; then return 0; fi   # build with the next tool instead of waiting
       limit_sleep "$label" "$(tail -n 8 <<<"$out")"; continue
     fi
@@ -129,6 +131,32 @@ if [ -z "${COPILOT_BIN:-}" ]; then
     COPILOT_BIN=$copilot_candidate
   fi
 fi
+
+# More than one account for Claude Code or Codex (relay-accounts.py; the app keeps the list). The main account is a plain call, exactly as before; another
+# account is the same call started with that account's own login folder. Nothing is chosen when there is no list.
+ACCT_ID=""; ACCT_NAME=""; ACCT_TOOL=""; ACCT_HOME=""; ACCT_ENV=(); ACCT_TRIES=0
+acct_pick() {  # acct_pick <tool>: sets ACCT_ID / ACCT_NAME / ACCT_ENV for the next call of this tool; main = all empty
+  ACCT_ID=""; ACCT_NAME=""; ACCT_TOOL=""; ACCT_HOME=""; ACCT_ENV=()
+  [ -f relay-accounts.py ] || return 0
+  case "$1" in claude|codex) ;; *) return 0;; esac
+  local pick id name env
+  pick=$(RELAY_NEAR_LIMIT="${NEAR_LIMIT:-${S_NEAR_LIMIT:-0.9}}" python relay-accounts.py pick "$1" 2>/dev/null | tr -d '\r') || return 0
+  [ -n "$pick" ] || return 0
+  IFS=$'\t' read -r id name env <<<"$pick"
+  [ -n "$id" ] && [ "$id" != "-" ] || return 0
+  ACCT_ID=$id; ACCT_NAME=$name; ACCT_TOOL=$1
+  if [ -n "$env" ]; then ACCT_ENV=("$env"); ACCT_HOME=${env#*=}; fi
+  log "$1: using the \"$name\" account"
+  return 0
+}
+acct_switch() {  # 0 when the limit just hit belongs to one account and another account of the tool can take the call
+  [ -f relay-accounts.py ] || return 1
+  case "$1" in claude|codex) ;; *) return 1;; esac
+  local n; n=$(python relay-accounts.py count "$1" 2>/dev/null | tr -d '\r'); [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 1 ] || return 1
+  python relay-accounts.py ready "$1" >/dev/null 2>&1 || return 1
+  log "$1: the ${ACCT_NAME:-main} account is at its limit — trying the next account"
+  return 0
+}
 
 tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
   local tool=$1 prompt=$2 model=${3:-} effort=${4:-} cmd=() live rc out g deny call_id=""
@@ -165,13 +193,14 @@ tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
   local access_cli
   access_cli=$(relay_cli_path "${cmd[0]}")
   RELAY_ACCESS_CLI="$access_cli" role_eligible "${ROLE_NOW:-builder}" "$tool" "${model:-auto}" || return 4
+  acct_pick "$tool"
   if [ -f relay-runtime.py ]; then
     call_id=$(RELAY_ACCESS_CLI="$access_cli" relay_runtime begin "${ROLE_NOW:-builder}" "$tool" "${model:-auto}" "$live") || return 4
   fi
   deny='"*":"allow"'; for g in "${GIT_DENY[@]}"; do deny="$deny,\"git $g*\":\"deny\""; done
   date +%s > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$tool.start"
   local t0; t0=$(date +%s)
-  printf '%s\n' "$prompt" | OPENCODE_CONFIG_CONTENT="{\"permission\":{\"bash\":{$deny}}}" timeout --kill-after=60 "$AGENT_TIMEOUT" "${cmd[@]}" > "$live" 2>&1; rc=${PIPESTATUS[1]}
+  printf '%s\n' "$prompt" | OPENCODE_CONFIG_CONTENT="{\"permission\":{\"bash\":{$deny}}}" env ${ACCT_ENV[@]+"${ACCT_ENV[@]}"} timeout --kill-after=60 "$AGENT_TIMEOUT" "${cmd[@]}" > "$live" 2>&1; rc=${PIPESTATUS[1]}
   usage_record "$tool" "$t0" "$live"
   echo 0 > "${RELAY_LIVE_DIR:+$RELAY_LIVE_DIR/}relay-live-$tool.start"
   if [ "$tool" = claude ]; then out=$(python relay-claude-result.py < "$live"); else out=$(cat "$live"); fi
@@ -180,7 +209,13 @@ tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
   record_call_end "$call_id" "$rc" || return 3
   [ "$rc" -eq 124 ] && log "$tool timed out after ${AGENT_TIMEOUT}s"
   if [ "${ROLE_NOW:-}" = builder ]; then printf '%s|%s\n' "$tool" "${model:-auto}" >> relay-builder.identity; fi
-  if tail -n 8 <<<"$out" | grep -qiE "$LIMIT_RE"; then provider_limited "$tool" "$(tail -n 8 <<<"$out")"; return 2; fi
+  if tail -n 8 <<<"$out" | grep -qiE "$LIMIT_RE"; then
+    provider_limited "$tool" "$(tail -n 8 <<<"$out")"
+    if [ "$ACCT_TRIES" -lt 3 ] && acct_switch "$tool"; then      # another account of the same tool goes first, before any other AI
+      ACCT_TRIES=$((ACCT_TRIES+1)); tool_run "$tool" "$prompt" "$model" "$effort"; rc=$?; ACCT_TRIES=0; return "$rc"
+    fi
+    return 2
+  fi
   if [ "$rc" -ne 0 ]; then log "$tool exited with rc=$rc (see $LOG)"; return 3; fi
   return 0
 }
@@ -188,11 +223,14 @@ tool_run() {  # 0 success, 1 unavailable, 2 quota, 3 failed, 4 policy-blocked.
 provider_limited() {
   local wait_s
   wait_s=$(limit_wait "$2")
-  printf '%s\n' "$(( $(date +%s) + wait_s ))" > "relay-provider-$1.limit"
+  printf '%s\n' "$(( $(date +%s) + wait_s ))" > "relay-provider-$1$([ "$ACCT_TOOL" = "$1" ] && [ -n "$ACCT_ID" ] && printf '@%s' "$ACCT_ID").limit"
 }
 
 
 provider_ready() {
+  if [ -f relay-accounts.py ]; then
+    case "$1" in claude|codex) python relay-accounts.py ready "$1" >/dev/null 2>&1; case $? in 0) return 0;; 1) return 1;; esac;; esac   # any other answer: the old check below
+  fi
   local until
   until=$(cat "relay-provider-$1.limit" 2>/dev/null || true)
   [[ "$until" =~ ^[0-9]+$ ]] || return 0
@@ -202,9 +240,11 @@ provider_ready() {
 # Moving on BEFORE a tool runs out (nearLimit, relay-usage.py): what Claude and Codex themselves report about their usage windows is kept after every call.
 usage_record() {  # usage_record <tool> <start epoch> <log file>: never fails the call
   [ -f relay-usage.py ] || return 0
+  local key=$1 home=""
+  if [ "$ACCT_TOOL" = "$1" ] && [ -n "$ACCT_ID" ]; then key="$1@$ACCT_ID"; home=$ACCT_HOME; fi
   case "$1" in
-    claude) python relay-usage.py record claude < "$3" >/dev/null 2>&1;;
-    codex) python relay-usage.py record codex --since "${2:-0}" >/dev/null 2>&1;;
+    claude) python relay-usage.py record "$key" < "$3" >/dev/null 2>&1;;
+    codex) python relay-usage.py record "$key" --since "${2:-0}" ${home:+--home "$home"} >/dev/null 2>&1;;
   esac
   return 0
 }
@@ -212,7 +252,9 @@ NEAR_WHY=""
 provider_near() {  # 0 when the tool reported usage at or above nearLimit in a window that has not reset yet; NEAR_WHY says which
   NEAR_WHY=""
   [ -f relay-usage.py ] || return 1
-  NEAR_WHY=$(RELAY_NEAR_LIMIT="${NEAR_LIMIT:-$S_NEAR_LIMIT}" python relay-usage.py near "$1" 2>/dev/null | tr -d '\r') || { NEAR_WHY=""; return 1; }
+  local checker=relay-usage.py
+  if [ -f relay-accounts.py ]; then case "$1" in claude|codex) checker=relay-accounts.py;; esac; fi     # with several accounts: near only when every account is
+  NEAR_WHY=$(RELAY_NEAR_LIMIT="${NEAR_LIMIT:-$S_NEAR_LIMIT}" python "$checker" near "$1" 2>/dev/null | tr -d '\r') || { NEAR_WHY=""; return 1; }
   [ -n "$NEAR_WHY" ]
 }
 
