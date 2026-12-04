@@ -175,6 +175,9 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
       <div id="modebox" class="row2" style="margin-top:10px" hidden><b class="small">Work mode</b>
         <button class="chip" id="mode-serial" data-mode="serial" aria-pressed="true" title="Build one task, test it, review it, then the next">One task at a time</button><button class="chip" id="mode-parallel" data-mode="parallel" aria-pressed="false" title="Several AIs build different tasks at the same time; the primary AI plans and reviews">In parallel</button>
         <span id="mode-note" class="mute small" role="status"></span></div>
+      <div id="unstickbox" class="row2 small mute" style="margin-top:8px" hidden><label for="unstickmin">If a test run prints nothing for</label>
+        <select id="unstickmin" style="width:auto"><option value="0">never (do nothing)</option><option value="10">10 minutes</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select>
+        <span>the app ends that run and the builder fixes the cause.</span><span id="unsticklast" role="status"></span></div>
       <div class="row2" style="margin-top:10px"><button id="workspace-add" hidden>Add a task</button><button id="workspace-plan" hidden>Plan with AI</button><button id="workspace-configure" hidden>Configure local runner</button></div>
     </div>
     <div class="card lv" id="liveview" aria-label="Live view of who is doing what"><div class="lv-head"><h2>Live view</h2><span id="lv-live" class="lv-live" hidden>LIVE</span><span id="lv-sum" class="lv-sum" role="status"></span><button id="lv-toggle" class="lv-hide" aria-expanded="true" aria-controls="lv-body">Hide</button></div><div id="lv-body"><div id="lv-flow" class="lv-flow"></div><div id="lv-log" class="lv-log" role="log" aria-live="off"></div></div></div>
@@ -1134,7 +1137,7 @@ function render(s){
           const st=l.done?"done in "+fmt(el)+" ("+usual+")":(l.expected&&el>l.expected?"working, "+fmt(el)+" so far, longer than usual ("+usual+")":"working, "+fmt(el)+" so far ("+usual+")");
           return`<li>${who}: ${st}</li>`}).join("")+`</ul>`}
       if(s.roundDoneIn!=null&&(s.roundDoneIn>0||!ph.estimate||el<ph.estimate))n+=`<div class="mute">${s.roundDoneIn>0?"Estimated round time left: "+fmt(s.roundDoneIn):"Round is taking longer than usual"}${s.lanesLeft?" (then "+s.lanesLeft+" more "+(s.lanesLeft>1?"lanes":"lane")+" to test and review)":""}</div>`;
-      if(ph.quiet)n+=`<div class="warnc">No test output for ${fmt(ph.quiet)}. A test may be stuck${ph.checks&&ph.checks.label?" at "+esc(ph.checks.label):""}.</div>`;
+      if(ph.quiet)n+=`<div class="warnc">No test output for ${fmt(ph.quiet)}. A test may be stuck${ph.checks&&ph.checks.label?" at "+esc(ph.checks.label):""}. <button data-unstick="1">Investigate and fix</button></div>`;
       if(ph.checks?.done)n+=`<div class="mute">Checks started: ${ph.checks.done}${ph.checks.total?" · usual run: "+ph.checks.total:""}${ph.checks.label?" · Current: "+esc(ph.checks.label):""}</div>`}
   }else n=s.alive?"starting…":"The relay is not running. Press Start.";
   if(WZ.project.localWorkspace&&(!WZ.project.hasPlan||!WZ.project.testCommand)){
@@ -1222,6 +1225,17 @@ document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.c
   b.disabled=true;const r=await post("/api/services/launch",{id});$("#svcmsg").textContent=r.message||r.error||"";if(r.services)drawServices(r.services);setTimeout(refreshServices,3000)});
 refreshUpdate();setInterval(()=>refreshUpdate(),30000);setInterval(()=>{if(UP.state==="downloading")refreshUpdate()},3000);
 refreshServices();setInterval(()=>refreshServices(),10000);
+/* ---- a test run that went silent: the app investigates, ends it and lets the builder fix the cause ---- */
+async function refreshUnstick(){
+  if(MODE!=="dash"||document.hidden)return;
+  try{const u=await get("/api/unstick");const sel=$("#unstickmin");if(!sel)return;
+    $("#unstickbox").hidden=false;if(document.activeElement!==sel)sel.value=String(u.minutes);
+    $("#unsticklast").textContent=u.last?"Last time: "+u.last.at+" ("+(u.last.check||"a test")+", silent "+u.last.quietMinutes+" min).":""}catch{}}
+$("#unstickmin").onchange=async e=>{const r=await post("/api/unstick/settings",{minutes:parseInt(e.target.value,10)});if(!r.ok)RelayDialog.show(r.error,true);else RelayDialog.show(r.minutes?"A silent test run will be ended after "+r.minutes+" minutes.":"Silent test runs are left alone.")};
+document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.closest("[data-unstick]");if(!b)return;
+  if(!await RelayDialog.ask({heading:"End this test run?",detail:"Only this test run is ended, never the relay. The reason is written into the test log, so the builder that repairs the failed run is told which check hung and fixes the cause. A report is saved in .relay/unstick.",action:"End and fix"}))return;
+  b.disabled=true;const r=await post("/api/unstick/run",{});RelayDialog.show(r.ok?"The test run was ended. The builder will be asked to fix it.":(r.error||"It could not be ended."),!r.ok);setTimeout(refreshUnstick,2000)});
+refreshUnstick();setInterval(()=>refreshUnstick(),30000);
 /* ---- more than one account for Claude Code or Codex ---- */
 const ACCT_TOOLS={claude:"Claude Code",codex:"Codex"};
 let ACCT={};

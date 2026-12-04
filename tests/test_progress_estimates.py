@@ -181,6 +181,21 @@ class LiveProgress(unittest.TestCase):
         self.checks(61)
         self.assertNotIn("quiet", server.build_state(self.relay, [])["phase"])
 
+    def test_a_builder_fixing_failed_tests_is_not_reported_as_a_stuck_test_run(self):
+        import os
+        self.log([(2400, "relay started on branch x"), (2000, "round 1 — Codex made 3 commit(s); running the full suite for the review"),
+                  (1000, "round 1 — the tests failed; the builder is fixing them (attempt 1 of 2)")])
+        self.checks(60)
+        stale = time.time() - 900                  # the suite ended long ago: its log has been quiet ever since
+        os.utime(self.relay / "relay-tests.log", (stale, stale))
+        phase = server.build_state(self.relay, [])["phase"]
+        self.assertEqual(phase["kind"], "REPAIR")
+        self.assertEqual(phase["label"], "Fixing the failed tests (attempt 1 of 2)")
+        self.assertNotIn("quiet", phase); self.assertNotIn("checks", phase)
+        self.log([(2400, "relay started on branch x"), (1000, "round 1 — the tests failed; the builder is fixing them (attempt 1 of 2)"),
+                  (100, "round 1 — Codex made 1 commit(s); running the full suite for the review")])
+        self.assertEqual(server.build_state(self.relay, [])["phase"]["kind"], "SUITE")     # the rerun is a suite again
+
     def test_a_run_with_nothing_to_compare_with_remembers_its_size_for_the_next_one(self):
         self.log([(900, "relay started on branch x"), (300, "running baseline test suite (about 8–10 minutes)")])
         self.checks(60)

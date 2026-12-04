@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 import about
 import accounts
 import appapi
+import watchdog
 import appupdate
 import services
 import harness
@@ -33,7 +34,7 @@ LOG_LINE = re.compile(r"^\[(20\d\d-\d\d-\d\d \d\d:\d\d:\d\d)\] (.*)$")
 
 def kind_of(m):
     for pat, k in ((r"^running baseline test suite", "BASELINE"), (r"^baseline tests pass", "BASELINE_OK"), (r"^baseline tests FAIL", "STOPPED"), (r"^baseline skipped: you chose", "BASELINE_SKIP"),
-                   (r"all builders done after \d+s", "MERGE"),
+                   (r"all builders done after \d+s", "MERGE"), (r"the tests failed; the builder is fixing them", "REPAIR"),
                    (r"choosing next task|^role dispatcher running|parallel mode: the dispatcher plans", "DISPATCH"), (r"(Codex|builder) building|builds in its own worktree", "BUILD"),
                    (r"(made|merged) \d+ commit\(s\)[^;]*; running the full suite", "SUITE"), (r"Claude reviewing|reviewing", "REVIEW"),
                    (r"review done", "ROUND_DONE"), (r"^no task the agents can advance", "IDLE"), (r"hit a usage limit", "LIMIT"),
@@ -343,7 +344,8 @@ def build_state(relay, providers):
         if m and m.group(1) in lane_clock and lane_clock[m.group(1)]["end"] is None: lane_clock[m.group(1)]["end"] = e["t"]
     state["mode"] = read_settings(relay).get("mode", "serial")
     pm = {"BASELINE": ("Baseline test suite", "BASELINE"), "DISPATCH": ("Choosing the next task", "DISPATCH"), "BUILD": ("Building", "BUILD"),
-          "MERGE": ("Merging the builders' work", "MERGE"), "SUITE": ("Full test suite", "SUITE"), "REVIEW": ("Reviewing", "REVIEW")}
+          "MERGE": ("Merging the builders' work", "MERGE"), "SUITE": ("Full test suite", "SUITE"), "REVIEW": ("Reviewing", "REVIEW"),
+          "REPAIR": ("Fixing the failed tests", "BUILD")}
     if cur:
         k = cur["kind"]
         if k in pm and alive:
@@ -351,6 +353,9 @@ def build_state(relay, providers):
             since = cur["t"]
             if k in ("BASELINE", "SUITE"):      # a suite rerun after the known flake starts its own clock; the first, failed run is not part of this one
                 since = max([since] + [e["t"] for e in run if e["t"] >= since and phases.FLAKE in e["msg"]])
+            if k == "REPAIR":      # the suite already finished (and failed); the builder is working, so the quiet test log is not a hung test
+                m = re.search(r"\(attempt (\d+) of (\d+)\)", cur["msg"])
+                if m: label += " (attempt %s of %s)" % (m.group(1), m.group(2))
             elapsed = now - since
             expected, sp = est[ek], spread.get(ek)
             if k == "BUILD":
@@ -1249,6 +1254,14 @@ class Handler(BaseHTTPRequestHandler):
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
+            if path == "/api/unstick/settings":
+                try: return reply({"ok": True, "minutes": watchdog.set_minutes(body.get("minutes"))})
+                except ValueError as exc: return reply({"ok": False, "error": str(exc)}, 400)
+            if path == "/api/unstick/run":
+                if Handler.relay is None: return reply({"ok": False, "error": "Open a project first."}, 400)
+                phase = build_state(Handler.relay, Handler.providers).get("phase") or {}
+                result = watchdog.act(Handler.relay, phase, automatic=False)
+                return reply(result, 200 if result.get("ok") else 400)
             if path in ("/api/harness/compare", "/api/harness/repair"):
                 project = Handler.relay
                 if body.get("project") != str(project):
@@ -1378,6 +1391,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/env": return reply(appapi.environment())
             if p == "/api/about": return reply(about.info())
             if p == "/api/update/status": return reply(appupdate.status())
+            if p == "/api/unstick": return reply({"minutes": watchdog.minutes(), "last": watchdog.last_action(self.relay) if self.relay else None})
             if p.split("?", 1)[0] == "/api/accounts":
                 from urllib.parse import parse_qs, urlsplit
                 q = parse_qs(urlsplit(self.path).query)
@@ -1503,6 +1517,7 @@ def main():
     print(f"Agent relay dashboard for {Handler.relay}\n  http://{a.host}:{a.port}/   (Ctrl+C to stop)")
     if a.open and not os.environ.get("AGENT_RELAY_NO_BROWSER"):
         import webbrowser; webbrowser.open(f"http://{a.host}:{a.port}/")
+    watchdog.start(lambda: Handler.relay, lambda relay, providers: build_state(relay, Handler.providers))
     try: srv.serve_forever()
     except KeyboardInterrupt: pass
 
