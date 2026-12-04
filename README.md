@@ -10,6 +10,10 @@ Use **Open another project** in the navigation bar, or **File → Open another p
 
 Automatic refresh preserves your page position, expanded file lists, typed permission notes, focus and scroll position inside plan documents. Changed data can update while you read.
 
+Task percentages refresh as reviews update the acceptance gates. For standard projects, 100% means every AUTO and HUMAN check has passed; finishing a build alone does not finish the task. Open AUTO checks stay in the work queue, including after a failed parallel attempt, which falls back to serial repair. Retry, time and usage budgets still apply. Only a concrete blocker that needs you, or the remaining human checks, goes to your review queue.
+
+Custom project boards retain their recorded percentages, including partial weighted gates. Missing or invalid progress shows **Not reported** rather than a guessed number. Human-signoff metadata is separate from ordinary acceptance checks, and an outstanding required signoff prevents a task from appearing Done.
+
 When the app includes newer Relay scripts, an existing standard project's dashboard shows **Update Relay**. Stop Relay for that project, then click the button. The app checks which scripts it originally installed and saves the update as a local commit. Customized scripts and tasks stay in place. Projects with a custom runner, such as the Project X Notion integration, are updated from their own project.
 
 ### Compare a saved task handoff

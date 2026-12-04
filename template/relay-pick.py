@@ -4,6 +4,7 @@
   python relay-pick.py done T00 [repo]          exit 0 when that task is Done (all gates ticked), 1 otherwise
   python relay-pick.py list [repo]              print every task with its state
   python relay-pick.py guard <task.md> <backup> restore any HUMAN gate that is ticked now but was not in the backup; print what was restored
+  python relay-pick.py sync <task.md>          recalculate status and percentage from acceptance gates
 
 Task file shape (the planner writes it):
   # T01 - Title
@@ -11,11 +12,87 @@ Task file shape (the planner writes it):
   - [ ] AUTO: something a command proves
   - [ ] HUMAN: something the person tries
 Rules: tasks go in id order and an earlier task with open AUTO gates blocks the later ones; a task whose AUTO gates are all ticked and whose HUMAN
-gates are open waits for the person (it is skipped); a task listed as NEEDS OWNER in PLAYTEST_QUEUE.md is skipped too.
+gates are open waits for the person (it is skipped). Genuine NEEDS OWNER blockers are skipped; automatic failures remain eligible for repair.
 """
-import pathlib, re, sys
+import math, pathlib, re, sys
 
 GATE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*(.*)$")
+HUMAN = re.compile(r"^\**\s*(human|owner)\b", re.I)
+SIGNOFF_FLAG = re.compile(r"human\s+(signoff required|signed off)\b", re.I)
+
+
+def task_progress(text, reported=False):
+    lines = text.splitlines()
+    header = []
+    for line in lines:
+        if line.startswith("## "): break
+        header.append(line.replace("**", ""))
+    status = next((line.strip() for line in header if re.match(r"\s*Status:", line, re.I)), "")
+    gates, required, signed = [], False, False
+    for index, line in enumerate(lines):
+        match = GATE.match(line)
+        if not match: continue
+        body = match[2].replace("**", "").strip()
+        flag = SIGNOFF_FLAG.match(body)
+        if flag:
+            if index < len(header):
+                if flag[1].lower() == "signoff required": required = match[1] != " "
+                else: signed = match[1] != " "
+            continue
+        gates.append((match[1] != " ", bool(HUMAN.match(body))))
+    if required: gates.append((signed, True))
+    done = sum(closed for closed, human in gates)
+    auto_open = sum(not closed for closed, human in gates if not human)
+    human_open = sum(not closed for closed, human in gates if human)
+    state = "done" if gates and done == len(gates) else "owner" if gates and not auto_open else "todo"
+    completion = min(99 if done < len(gates) else 100, round(100 * done / len(gates))) if gates else None
+    source = "gates" if gates else "unknown"
+    warning = ""
+    if reported:
+        percent = re.search(r"Completion:\s*([^\s%]+)\s*%", "\n".join(header), re.I)
+        percent = percent or re.search(r"\b(\d+(?:\.\d+)?)\s*%", status)
+        if percent:
+            try:
+                value = float(percent[1])
+                if not math.isfinite(value) or not 0 <= value <= 100: raise ValueError()
+                completion = int(value) if value.is_integer() else value
+                source = "reported"
+            except ValueError:
+                completion, source = None, "unknown"
+                warning = "The task's recorded percentage is invalid."
+        elif re.match(r"Status:\s*Done\b", status, re.I):
+            completion, source = 100, "reported_status"
+        if source.startswith("reported"):
+            recorded_done = bool(re.match(r"Status:\s*Done\b", status, re.I))
+            state = "done" if recorded_done and completion == 100 else "todo"
+            if re.search(r"Status:\s*(Waiting for you|Needs? (?:your )?review)", status, re.I): state = "owner"
+            if required and not signed and recorded_done:
+                state = "owner"
+                if completion == 100:
+                    completion, source = None, "unknown"
+                    warning = "100% was recorded, but required human sign-off is still open."
+        elif source == "unknown": state = "todo"
+    return {"status": status, "state": state, "completion": completion, "progressSource": source,
+            "progressWarning": warning, "gates": len(gates), "gatesDone": done,
+            "open_auto": auto_open, "open_human": human_open}
+
+
+def sync_status(taskfile):
+    path = pathlib.Path(taskfile)
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    progress = task_progress(text)
+    if not progress["gates"]: return progress
+    label = {"done": "Done", "owner": "Waiting for you", "todo": "In progress"}[progress["state"]]
+    status = f"Status: {label} | Completion: {progress['completion']}% ({progress['gatesDone']}/{progress['gates']} gates)"
+    lines = text.splitlines()
+    previous = progress["status"]
+    index = next((i for i, line in enumerate(lines) if line.replace("**", "").strip() == previous), None) if previous else None
+    if index is None: lines.insert(1, status)
+    else: lines[index] = status
+    updated = "\n".join(lines) + "\n"
+    if updated != text: path.write_text(updated, encoding="utf-8", newline="\n")
+    progress["status"] = status
+    return progress
 
 
 def key(name):
@@ -29,18 +106,12 @@ def load(repo):
         text = f.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         title = lines[0].lstrip("# ").strip() if lines else f.stem
-        gates = []
-        for l in lines:
-            m = GATE.match(l)
-            if m: gates.append({"done": m.group(1) != " ", "text": m.group(2), "human": bool(re.match(r"\**HUMAN\b", m.group(2).strip(), re.I))})
-        auto = [g for g in gates if not g["human"]]; human = [g for g in gates if g["human"]]
-        open_auto = [g for g in auto if not g["done"]]; open_human = [g for g in human if not g["done"]]
-        state = "done" if gates and not open_auto and not open_human else "owner" if gates and not open_auto else "todo"
+        progress = task_progress(text)
         rec = ""
         for l in lines[:12]:
             m = re.match(r"(?i)^recommended ai:\s*(.*)$", l.strip())
             if m: rec = m.group(1)
-        tasks.append({"id": f.stem, "file": f, "title": title, "text": text, "state": state, "rec": rec, "open_auto": len(open_auto), "gates": len(gates)})
+        tasks.append({"id": f.stem, "file": f, "title": title, "text": text, "rec": rec, **progress})
     return tasks
 
 
@@ -50,7 +121,7 @@ def parked(repo):
     if q.exists():
         for l in q.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"^(T\d+[a-z]?)\b.*NEEDS OWNER", l)
-            if m: ids.add(m.group(1))
+            if m and not re.search(r"NEEDS OWNER:\s*(?:parallel build failed twice|still open after \d+ rounds|failed reviews?:?\s*\d)", l, re.I): ids.add(m.group(1))
     return ids
 
 
@@ -87,13 +158,14 @@ def guard(taskfile, backup):
     now = pathlib.Path(taskfile).read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
     before = pathlib.Path(backup).read_text(encoding="utf-8", errors="replace").splitlines()
     open_human = {re.sub(r"\s+", " ", GATE.match(l).group(2)).strip() for l in before if GATE.match(l) and GATE.match(l).group(1) == " "
-                  and re.match(r"\**HUMAN\b", GATE.match(l).group(2).strip(), re.I)}
+                  and HUMAN.match(GATE.match(l).group(2).strip())}
     restored = []
     for i, l in enumerate(now):
         m = GATE.match(l.rstrip("\r\n"))
         if m and m.group(1) != " " and re.sub(r"\s+", " ", m.group(2)).strip() in open_human:
             now[i] = re.sub(r"\[[xX]\]", "[ ]", l, count=1); restored.append(m.group(2)[:60])
     if restored: pathlib.Path(taskfile).write_text("".join(now), encoding="utf-8")
+    sync_status(taskfile)
     return restored
 
 
@@ -235,6 +307,8 @@ if __name__ == "__main__":
         print(recommended(a[1], a[2] if len(a) > 2 else ".")); sys.exit(0)
     if cmd == "guard":
         r = guard(a[1], a[2]); print("\n".join(r)); sys.exit(0)
+    if cmd == "sync":
+        progress = sync_status(a[1]); print(progress["status"] if not progress["gates"] else f"{progress['completion']}% ({progress['gatesDone']}/{progress['gates']} gates)"); sys.exit(0)
     repo = pathlib.Path(a[-1] if len(a) > (2 if cmd == "done" else 1) else ".").resolve()
     if cmd == "pick": print(pick(repo))
     elif cmd == "done":
