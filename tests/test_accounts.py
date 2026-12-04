@@ -178,7 +178,7 @@ class Shell(unittest.TestCase):
 
     def drive(self, script, **env):
         for fake in ("claude", "codex"): self.assertTrue((self.bin / fake).is_file(), "the fake " + fake + " must exist, or the real tool would run")
-        lib = (ROOT / "template" / "relay-lib.sh").as_posix()
+        lib = pathlib.Path(os.environ.get("RELAY_LIB_UNDER_TEST") or ROOT / "template" / "relay-lib.sh").as_posix()   # RELAY_LIB_UNDER_TEST: check a project's own copy
         head = ('LOG=relay.log; : > $LOG; log() { echo "LOG: $*"; }; LIMIT_RE="usage limit|limit resets"; SLEEP_ON_LIMIT=1800; AGENT_TIMEOUT=60; TASK_FILE=t.md; '
                 'CODEX_BIN=""; CODEX_ARGS=(); CODEX_PICK=(); CODEX_MODELS_CACHE=x; CLAUDE_MODEL=m; S_ADVISOR=a; FALLBACKS=""; S_FALLBACKS=""; COPILOT_BIN=""\nsource "%s"\nROLE_NOW=dispatcher\n' % lib)
         e = {**os.environ, "RELAY_ACCOUNTS_FILE": str(self.accounts), "FAKE_CALLS": str(self.calls), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"]}

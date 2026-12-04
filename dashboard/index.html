@@ -34,6 +34,12 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .upbar progress{width:140px;height:8px}
 .svc{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}.svc:last-child{border:0}.svc .sn{flex:1;min-width:0}.svc .sn b{font-size:13px}
 .acct{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}.acct h3{margin:0 0 2px;font-size:14px}.acct .arow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}.acct .arow:last-child{border:0}.acct .an{flex:1;min-width:120px;font-size:13px}
+.morebox{position:relative}.morebox>summary{cursor:pointer;list-style:none;border:1px solid var(--line);border-radius:7px;padding:6px 12px;font-size:13px;background:var(--card);user-select:none}.morebox>summary::-webkit-details-marker{display:none}.morebox[open]>summary{border-color:var(--acc)}
+.morelist{position:absolute;right:0;top:calc(100% + 6px);z-index:30;width:min(360px,calc(100vw - 32px));background:var(--card);border:1px solid var(--line);border-radius:10px;padding:6px 12px;box-shadow:0 10px 30px rgb(0 0 0/.45)}
+.mrow{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 0;border-bottom:1px solid var(--line)}.mrow:last-child{border:0}
+#btnlaunch{font-weight:650;padding:6px 16px}
+#launchdlg{width:min(520px,calc(100% - 32px))}#launchdlg .nrow{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}#launchdlg .nrow:last-of-type{border:0}#launchdlg .nrow .nn{flex:1;min-width:0}#launchdlg .nrow .nn b{font-size:14px}
+#launchdlg .why{margin:0 0 10px}
 .sdot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}.sdot.up{background:var(--ok)}.sdot.wait{background:var(--warn);animation:p 1.2s infinite}
 .lv{margin-bottom:12px;overflow:hidden;border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
 .lv-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.lv-head h2{margin:0;color:var(--ink);font-size:14px}.lv-sum{font-size:13px;font-weight:600;flex:1}
@@ -146,6 +152,8 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 <header><h1 style="display:flex;align-items:center;gap:8px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="28" height="28"><defs><linearGradient id="h1" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/></linearGradient><linearGradient id="h2" x1="0.8" y1="0" x2="0.2" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#4f6bf0"/></linearGradient><linearGradient id="h3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#a5f3fc"/></linearGradient></defs><path d="M34,224 C10,148 54,58 128,24 C112,100 98,180 34,224 Z" fill="url(#h1)"/><path d="M222,224 C246,148 202,58 128,24 C144,100 158,180 222,224 Z" fill="url(#h2)" opacity="0.92"/><circle cx="128" cy="172" r="19" fill="url(#h3)"/></svg>Agent Relay</h1><button id="btnabout" class="btnlink" title="About Agent Relay" aria-label="About Agent Relay" style="font-size:12px;padding:2px 8px"></button><span id="status" class="pill stop">…</span><span id="meta" class="mute"></span><span style="flex:1"></span>
   <button id="btnnew" hidden>Switch project</button><button id="btnstart" hidden class="go">Start relay</button><button id="btnstop" hidden>Stop relay</button><button id="btnquit" title="Close this app (a running relay keeps running)">Quit app</button><span id="clock" class="mute"></span></header>
 
+<dialog id="launchdlg" class="relay-dialog" aria-labelledby="launchttl"><h2 id="launchttl">Launch</h2><p id="launchwhy" class="why small mute"></p><div id="launchbody" aria-live="polite"></div><div id="launchmsg" class="small mute" role="status" style="min-height:1.2em"></div>
+  <div class="relay-dialog-actions"><button id="launchall" hidden>Turn everything on</button><button id="launchclose">Close</button><button id="launchgo" class="go">Launch</button></div></dialog>
 <div id="live" class="sr" role="status" aria-live="polite"></div>
 <div id="setup" hidden>
   <div class="stepper" id="stepper"></div>
@@ -157,7 +165,14 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
     <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
     <div class="row2 dashboard-actions" role="group" aria-label="Project actions">
       <button id="btnopenproject" hidden>Open another project</button>
-      <button id="btnnotify">Enable desktop notifications</button><button id="btnworktree">Create isolated workspace</button><button id="btnretry">Approve task retry</button>
+      <button id="btnlaunch" class="go" hidden>&#9654; Launch</button>
+      <details class="morebox" id="morebox"><summary>More</summary>
+        <div class="morelist">
+          <div class="mrow"><button id="btnnotify">Enable desktop notifications</button><span class="small mute">A pop-up when a task finishes, gets stuck or is ready for you to review.</span></div>
+          <div class="mrow"><button id="btnworktree">Create isolated workspace</button><span class="small mute">A separate copy of the project on its own branch, to try things without touching the relay's files.</span></div>
+          <div class="mrow"><button id="btnretry">Approve task retry</button><span class="small mute">Use it when a task stopped after too many failed tries and you have fixed the cause. It lets the relay try that task again.</span></div>
+        </div>
+      </details>
     </div>
   </nav>
   <div id="runtime-notice" class="mute small" role="status"></div>
@@ -1177,7 +1192,7 @@ async function tick(){
     const [st,wizard]=await Promise.all([get("/api/state"),get("/api/wizard")]);
     if(MODE!=="dash"||WZ?.project?.path!==project||wizard.project.path!==project)return;
     preserveView(()=>{WZ=wizard;render(st);renderNextTasks(st);headerButtons()});
-    if(!window.SVC_SEEN){window.SVC_SEEN=1;refreshServices()}                // first draw as soon as the dashboard shows, then every 10 s
+    if(!window.SVC_SEEN){window.SVC_SEEN=1;refreshServices();refreshLaunch()}                // first draw as soon as the dashboard shows, then every 10 s
     await refreshTaskProgress();
   }catch(e){$("#status").textContent="NO DATA";$("#status").className="pill stop"}
   finally{tickBusy=false}
@@ -1222,6 +1237,56 @@ document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.c
   b.disabled=true;const r=await post("/api/services/launch",{id});$("#svcmsg").textContent=r.message||r.error||"";if(r.services)drawServices(r.services);setTimeout(refreshServices,3000)});
 refreshUpdate();setInterval(()=>refreshUpdate(),30000);setInterval(()=>{if(UP.state==="downloading")refreshUpdate()},3000);
 refreshServices();setInterval(()=>refreshServices(),10000);
+/* ---- launch the project from the app; if something it needs is off, a window offers to turn it on ---- */
+let LP={},LAUNCH_AUTO=false,LAUNCH_POLL=0;
+async function refreshLaunch(){
+  if(MODE!=="dash"||document.hidden)return;
+  try{const p=await get("/api/project/launch?quick=1");const b=$("#btnlaunch");if(!b)return;
+    b.hidden=!p.available;b.disabled=!!p.running;b.innerHTML=p.running?"Running":"&#9654; Launch"}catch{}}
+function drawLaunch(p){
+  LP=p||{};const needs=LP.needs||[];
+  const bad=needs.filter(n=>!n.ok),req=bad.filter(n=>n.required),opt=bad.filter(n=>!n.required);
+  $("#launchwhy").textContent=req.length?"It cannot start until this is installed.":opt.length?"It can start now. These parts are off, so some features may not work until you turn them on.":"Everything it needs is on.";
+  setLiveHTML("#launchbody",needs.map(n=>{
+    const state=n.ok?"on":n.starting?"starting…":(n.required?"missing":"off");
+    const act=n.ok||n.starting?"":n.fix==="install"?`<button data-lneed="${esc(n.id)}" data-lfix="install">Install</button>`:n.fix==="launch"?`<button class="go" data-lneed="${esc(n.id)}" data-lfix="launch">Turn on</button>`:"";
+    return `<div class="nrow" data-keep-key="lneed-${esc(n.id)}"><span class="sdot ${n.ok?"up":n.starting?"wait":""}" aria-hidden="true"></span><div class="nn"><b>${esc(n.name)}</b> <span class="mute small">${state}${n.required?"":" · recommended"}</span>${!n.ok&&n.note?`<div class="small mute">${esc(n.note)}</div>`:""}</div>${act}</div>`}).join(""));
+  const go=$("#launchgo");go.disabled=req.length>0||!!LP.running;go.textContent=LP.running?"Running":opt.length?"Launch anyway":"Launch";
+  $("#launchall").hidden=!bad.some(n=>n.fix==="launch"||n.fix==="install"&&n.id==="docker")||!bad.length}
+async function fixNeed(id,how){
+  const msg=$("#launchmsg");
+  const r=how==="install"?await post("/api/install-tool",{id}):await post("/api/services/launch",{id});
+  msg.textContent=r.message||r.error||"";return r}
+async function pollLaunch(){
+  clearTimeout(LAUNCH_POLL);const dlg=$("#launchdlg");if(!dlg.open)return;
+  try{drawLaunch(await get("/api/project/launch",45000));
+    if(LAUNCH_AUTO){const d=(LP.needs||[]).find(n=>n.id==="docker"),c=(LP.needs||[]).find(n=>n.id==="containers");
+      if(d&&d.ok&&c&&!c.ok&&!c.starting&&c.fix==="launch"){LAUNCH_AUTO=false;fixNeed("containers","launch")}
+      else if(!(LP.needs||[]).some(n=>!n.ok&&(n.fix==="launch"||n.starting)))LAUNCH_AUTO=false}}catch{}
+  LAUNCH_POLL=setTimeout(pollLaunch,3000)}
+async function startGame(){
+  const r=await post("/api/project/launch",{});
+  if(!r.ok){RelayDialog.show(r.error||"It could not be started.",true);return false}
+  RelayDialog.show(r.message||"Launching.");refreshLaunch();return true}
+$("#btnlaunch").onclick=async()=>{
+  const b=$("#btnlaunch");b.disabled=true;b.textContent="Checking…";
+  let p;try{p=await get("/api/project/launch",45000)}catch{p=null}
+  b.disabled=false;b.innerHTML="&#9654; Launch";
+  if(!p||!p.available){RelayDialog.show("This project has nothing to launch.",true);return}
+  if(!(p.needs||[]).some(n=>!n.ok)){await startGame();return}                         // nothing missing: just start it
+  LAUNCH_AUTO=false;$("#launchmsg").textContent="";drawLaunch(p);$("#launchdlg").showModal();$("#launchgo").focus();LAUNCH_POLL=setTimeout(pollLaunch,3000)};
+$("#launchclose").onclick=()=>{LAUNCH_AUTO=false;clearTimeout(LAUNCH_POLL);$("#launchdlg").close()};
+$("#launchdlg").addEventListener("close",()=>{LAUNCH_AUTO=false;clearTimeout(LAUNCH_POLL)});
+$("#launchgo").onclick=async()=>{if(await startGame()){$("#launchdlg").close()}};
+$("#launchall").onclick=async()=>{
+  LAUNCH_AUTO=true;const todo=(LP.needs||[]).filter(n=>!n.ok&&!n.starting&&(n.fix==="launch"||n.fix==="install"&&n.id==="docker"));
+  for(const n of todo){if(n.id==="containers")continue;await fixNeed(n.id,n.fix)}
+  setTimeout(pollLaunch,1500)};
+$("#launchbody").addEventListener("click",async e=>{const b=e.target.closest("[data-lneed]");if(!b)return;
+  b.disabled=true;await fixNeed(b.dataset.lneed,b.dataset.lfix);setTimeout(pollLaunch,1500)});
+document.addEventListener("click",e=>{const m=$("#morebox");if(m&&m.open&&!m.contains(e.target))m.open=false});
+document.addEventListener("keydown",e=>{const m=$("#morebox");if(e.key==="Escape"&&m&&m.open){m.open=false;m.querySelector("summary").focus()}});
+refreshLaunch();setInterval(()=>refreshLaunch(),15000);
 /* ---- more than one account for Claude Code or Codex ---- */
 const ACCT_TOOLS={claude:"Claude Code",codex:"Codex"};
 let ACCT={};
