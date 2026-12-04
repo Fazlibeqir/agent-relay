@@ -189,9 +189,13 @@ class ReviewMediaTests(unittest.TestCase):
 
     def test_rejecting_a_review_keeps_the_reason_and_reopens_the_task(self):
         review = self.queue_review("Turn while running.")
+        fix = "- [ ] AUTO: Fix what the owner asked for and prove it with a check: The turn looks stiff."
+        self.assertNotIn("AUTO: Fix what the owner asked for", self.task.read_text())          # before: the builder has no open check
         self.assertTrue(appapi.decide_review(self.root, "T01", review["id"], "changes", "The turn looks stiff.")["ok"])
         self.assertEqual(appapi.runtime_for(self.root).state()["reviews"]["T01"][-1]["feedback"], "The turn looks stiff.")
-        self.assertIn("[ ]", self.task.read_text())                       # the reason became an open check for the builder
+        text = self.task.read_text()
+        self.assertIn(fix, text)                                           # after: the reason is an open check the builder must address and prove
+        self.assertIn("## Owner feedback", text)
 
     def test_phone_finds_numbered_review_without_legacy_queue(self):
         review = self.queue_review("Turn while running.")

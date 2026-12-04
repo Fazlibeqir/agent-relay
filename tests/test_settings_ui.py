@@ -77,7 +77,7 @@ class RunOptions(Project):
 
 @unittest.skipUnless(BASH, "needs bash")
 class LoadIntoTheRelay(Project):
-    def cfg_load(self, env=None, settings=None):
+    def cfg_load(self, env=None, settings=None, opt_in=True):
         lib = (ROOT / "template" / "relay-lib.sh").read_text(encoding="utf-8")
         body = re.search(r"cfg_load\(\) \{.*?\n\}\n", lib, re.S).group(0)
         if settings is not None: self.file.write_text(json.dumps(settings))
@@ -87,12 +87,22 @@ LAST_CFG_MSG=""; S_BUILDER_MODEL=auto; S_SOLO=0
 for _v in MAX_REPAIRS MAX_TASK_ROUNDS MAX_STALLS SLEEP_ON_LIMIT; do if [ -n "${{!_v+x}}" ]; then eval "ENV_SET_$_v=1"; fi; done
 MAX_REPAIRS="${{MAX_REPAIRS:-2}}"; MAX_TASK_ROUNDS="${{MAX_TASK_ROUNDS:-6}}"; MAX_STALLS="${{MAX_STALLS:-3}}"; SLEEP_ON_LIMIT="${{SLEEP_ON_LIMIT:-1800}}"
 {body}
-{os.environ.get("TEST_PRE", "")}
+{"RELAY_RUN_OPTIONS_FROM_SETTINGS=1" if opt_in else ""}
 cfg_load
 echo "$MAX_REPAIRS $MAX_TASK_ROUNDS $MAX_STALLS $SLEEP_ON_LIMIT"
 '''
-        r = subprocess.run([BASH, "-c", script], cwd=self.relay, capture_output=True, text=True, env={**os.environ, **(env or {})}, timeout=60)
+        clean = {k: v for k, v in os.environ.items() if k not in ("MAX_REPAIRS", "MAX_TASK_ROUNDS", "MAX_STALLS", "SLEEP_ON_LIMIT", "RELAY_RUN_OPTIONS_FROM_SETTINGS")
+                 and not k.startswith("ENV_SET_")}                           # a developer's own exports must not change what these tests see
+        r = subprocess.run([BASH, "-c", script], cwd=self.relay, capture_output=True, text=True, env={**clean, **(env or {})}, timeout=60)
         return r.stdout.strip()
+
+    def test_a_script_that_does_not_opt_in_keeps_the_values_it_set_itself(self):
+        self.assertEqual(self.cfg_load(env={"MAX_REPAIRS": "0"}, settings={"maxRepairs": 4, "maxStalls": 9}, opt_in=False), "0 6 3 1800")
+
+    def test_relay_files_opts_in_after_noting_which_variables_came_from_the_environment(self):
+        sh = (ROOT / "template" / "relay-files.sh").read_text(encoding="utf-8")
+        self.assertLess(sh.index("ENV_SET_$_v=1"), sh.index("RELAY_RUN_OPTIONS_FROM_SETTINGS=1"))
+        self.assertLess(sh.index("RELAY_RUN_OPTIONS_FROM_SETTINGS=1"), sh.index('SLEEP_ON_LIMIT="${SLEEP_ON_LIMIT:-1800}"'))
 
     def test_the_settings_file_decides_and_a_change_applies_without_a_restart(self):
         self.assertEqual(self.cfg_load(settings={"maxRepairs": 4, "maxTaskRounds": 9, "maxStalls": 2, "waitOnLimitMinutes": 10}), "4 9 2 600")
@@ -125,6 +135,11 @@ class Page(unittest.TestCase):
         self.assertIn("if(!own.length)return;", PAGE)                       # built before the settings arrived: wait, and do not remember a tab
         self.assertIn('access.dataset.available==="1"', PAGE)               # Project access is a tab only when it applies
         self.assertIn("if(window.buildSetTabs)buildSetTabs();", PAGE)
+
+    def test_a_refresh_keeps_keyboard_focus_on_the_tab_and_every_panel_has_tab_panel_semantics(self):
+        self.assertIn("const hadFocus=bar.contains(document.activeElement)?document.activeElement.dataset.t:null", PAGE)
+        self.assertIn('if(hadFocus){const back=bar.querySelector(\'[data-t="\'+hadFocus+\'"]\');if(back)back.focus()}', PAGE)
+        self.assertIn('tabs.forEach(t=>{t.el.setAttribute("role","tabpanel");t.el.setAttribute("aria-labelledby","tab-"+t.id)})', PAGE)
 
     def test_roles_keep_their_own_save_buttons_and_hide_the_settings_save_bar(self):
         self.assertIn("sb.hidden=!!t.noBar", PAGE)

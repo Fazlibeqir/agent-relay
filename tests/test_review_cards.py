@@ -49,6 +49,16 @@ class Recordings(Folder):
         for task in ("T5", "T6", "T7", "T8"):
             self.assertEqual(reviewmedia.recordings(self.root, task), [], task)
 
+    def test_a_hostile_metadata_file_is_skipped_and_never_fails_the_page(self):
+        self.clip("t1_ok-chase", "T1")
+        (self.rec / "t2_deep-chase.json").write_text("[" * 60000); (self.rec / "t2_deep-chase.mp4").write_bytes(MP4)               # json.loads: RecursionError
+        (self.rec / "t3_huge-chase.json").write_text('{"task":"T3","duration_seconds":' + "9" * 400 + "}"); (self.rec / "t3_huge-chase.mp4").write_bytes(MP4)   # float(): OverflowError
+        (self.rec / "t4_bool-chase.json").write_text('{"task":"T4","duration_seconds":true}'); (self.rec / "t4_bool-chase.mp4").write_bytes(MP4)
+        self.assertEqual(reviewmedia.recordings(self.root, "T2"), [])
+        self.assertEqual(reviewmedia.recordings(self.root, "T3")[0]["seconds"], None)         # listed, with no length shown
+        self.assertEqual(reviewmedia.recordings(self.root, "T4")[0]["seconds"], None)
+        self.assertEqual(len(reviewmedia.recordings(self.root, "T1")), 1)
+
     def test_clips_in_sub_folders_are_not_listed(self):
         (self.rec / "small").mkdir(); (self.rec / "small" / "t3_x-chase.json").write_text(json.dumps({"task": "T3"})); (self.rec / "small" / "t3_x-chase.mp4").write_bytes(MP4)
         self.assertEqual(reviewmedia.recordings(self.root, "T3"), [])
@@ -108,12 +118,18 @@ class History(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def record(self, **kw):
+    def patched(self):
+        """The task list, the runtime and the commit list the history reads, replaced once (patching from several threads at once would leave a patch in place)."""
         runtime = mock.Mock(); runtime.state.return_value = {"reviews": {"T74": [{"id": "r1", "build": "7c1215bbe8147ee8"}]},
                                                             "artifacts": {"T74": [{"reviewId": "r1", "path": ".relay/review-artifacts/T74/a/clip.mp4"}, {"reviewId": "r1", "path": "x.png"}]}}
-        with mock.patch.object(appapi, "list_tasks", return_value=[{"id": "T74", "title": "T74 — Skill moves and feints"}]), \
-             mock.patch.object(appapi, "runtime_for", return_value=runtime), \
-             mock.patch.object(digest, "_commits", return_value=[["abc", "2026-12-01", "T74: add trial"], ["def", "2026-12-01", "T74: fix timings"]]):
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(appapi, "list_tasks", return_value=[{"id": "T74", "title": "T74 — Skill moves and feints"}]))
+        stack.enter_context(mock.patch.object(appapi, "runtime_for", return_value=runtime))
+        stack.enter_context(mock.patch.object(digest, "_commits", return_value=[["abc", "2026-12-01", "T74: add trial"], ["def", "2026-12-01", "T74: fix timings"]]))
+        return stack
+
+    def record(self, **kw):
+        with self.patched():
             return reviewhistory.record(self.root, "T74", kw.pop("action", "approved"), kw.pop("note", ""), kw.pop("revision", "r1"))
 
     def test_an_approval_keeps_what_was_done_the_build_and_the_clip(self):
@@ -127,6 +143,38 @@ class History(unittest.TestCase):
     def test_a_rejection_keeps_the_reason(self):
         self.record(action="rejected", note="  the   camera swings\ntoo fast ")
         self.assertEqual(reviewhistory.load(self.root)[0]["reason"], "the camera swings too fast")
+
+    def test_lines_with_the_wrong_kind_of_value_are_skipped_not_trusted(self):
+        (self.root / ".relay").mkdir()
+        good = {"at": 5.0, "when": "2026-12-01 10:00", "task": "T2", "action": "approved", "title": "x", "did": "y", "build": "abc", "clip": ""}
+        bad = [{"task": ["T1"], "action": "approved"}, {"task": "T1", "action": "approved", "build": 5}, {"task": "T1", "action": "approved", "when": 5},
+               {"task": "T1", "action": "approved", "at": "x"}, {"task": "T1", "action": "approved", "at": True}, {"task": "T1", "action": "approved", "did": [1]},
+               {"task": "T1", "action": "approved", "at": float("nan")}, {"task": "../x", "action": "approved"}, {"task": "T1", "action": ["approved"]}]
+        (self.root / ".relay/review-history.jsonl").write_text("\n".join(json.dumps(x) for x in [*bad, good]) + "\n", encoding="utf-8")
+        self.assertEqual([e["task"] for e in reviewhistory.load(self.root)], ["T2"])
+
+    def test_a_missing_optional_field_is_filled_in_and_a_deeply_nested_line_is_skipped(self):
+        (self.root / ".relay").mkdir()
+        (self.root / ".relay/review-history.jsonl").write_text('{"task":"T3","action":"rejected","at":2}\n' + "[" * 60000 + "\n", encoding="utf-8")
+        got = reviewhistory.load(self.root)
+        self.assertEqual((got[0]["task"], got[0]["reason"], got[0]["build"]), ("T3", "", ""))
+        self.assertEqual(len(got), 1)
+
+    def test_the_trim_keeps_the_newest_lines_and_never_leaves_a_half_written_file(self):
+        with mock.patch.object(reviewhistory, "MAX_LINES", 3):
+            for n in range(9): self.record(note="decision %d" % n)
+        lines = (self.root / ".relay/review-history.jsonl").read_text().splitlines()
+        self.assertLessEqual(len(lines), 6)
+        self.assertEqual(json.loads(lines[-1])["reason"], "decision 8")           # the newest decision is never lost to a trim
+        self.assertEqual(list((self.root / ".relay").glob(".review-history-*.tmp")), [])
+        self.assertEqual(len(reviewhistory.load(self.root)), len(lines))
+
+    def test_decisions_recorded_at_the_same_time_are_all_kept(self):
+        import threading
+        with self.patched():
+            threads = [threading.Thread(target=reviewhistory.record, args=(self.root, "T74", "approved", "n%d" % n, "r1")) for n in range(12)]
+            [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(sorted(e["reason"] for e in reviewhistory.load(self.root)), sorted("n%d" % n for n in range(12)))
 
     def test_lines_that_are_damaged_or_unknown_are_skipped(self):
         (self.root / ".relay").mkdir()
@@ -182,6 +230,26 @@ class Page(unittest.TestCase):
         self.assertIn('data-tied="0"', card)                                  # no clip tied to a build: the page asks "Approve anyway?"
         self.assertIn("Reject…", card)
 
+    def test_a_clip_found_by_task_name_is_called_an_earlier_recording_not_the_approved_clip(self):
+        self.assertNotIn("Play an earlier recording", self.page)               # T01 has no recording at all
+        rec = self.root / "work" / "review-videos"
+        (rec / "t01_alpha-chase.json").write_text(json.dumps({"task": "T01", "camera": "chase"})); (rec / "t01_alpha-chase.mp4").write_bytes(MP4)
+        page = digest.page(self.root)
+        self.assertIn("Play an earlier recording", page)
+        self.assertNotIn("Play the clip", page.split('id="h-T01"', 1)[1].split('id="h-', 1)[0])
+        (self.root / ".relay").mkdir(exist_ok=True)                           # a logged approval keeps the clip that was approved
+        (self.root / ".relay/review-history.jsonl").write_text(json.dumps({"at": 1.0, "when": "2026-12-03 09:00", "task": "T01", "action": "approved", "clip": "/api/artifact?task=T01&path=x.mp4"}) + "\n")
+        self.assertIn("Play the clip", digest.page(self.root))
+
+    def test_a_hand_edited_history_line_with_the_wrong_kind_of_value_cannot_break_the_page(self):
+        (self.root / ".relay").mkdir(exist_ok=True)
+        lines = [{"task": ["T1"], "action": "approved"}, {"task": "T01", "action": "approved", "build": 5, "when": 5, "at": "x"}, {"task": "T01", "action": "approved", "at": True},
+                 {"task": "T01", "action": "approved", "at": 1.0, "did": {"a": 1}}, "just text"]
+        (self.root / ".relay/review-history.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+        page = digest.page(self.root)
+        self.assertIn('id="h-T01"', page)                                      # still listed, from the approval record the owner made in the app
+        self.assertIn("2026-12-01 10:00", page)
+
     def test_the_three_views_and_their_counts(self):
         self.assertRegex(self.page, r'data-f="todo"[^>]*>Yet to review <b>1</b>')
         self.assertRegex(self.page, r'data-f="rejected"[^>]*>Rejected <b>1</b>')
@@ -197,7 +265,7 @@ class Page(unittest.TestCase):
         self.assertIn('fieldLabel:"What is wrong?"', self.page)
         self.assertIn("note.trim().length<3", self.page)
         self.assertIn("No clip is tied to this build yet. Approve anyway?", self.page)
-        self.assertIn("anyway:true", self.page)
+        self.assertIn("anyway:!tied", self.page)                                # only after the owner confirmed; a tied approval still gets the server's check
 
     def test_the_numbered_steps_fold_after_three(self):
         html = digest._points("(1) a (2) b (3) c (4) d (5) e", lambda s: s)

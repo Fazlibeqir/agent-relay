@@ -151,15 +151,16 @@ def page(project):
             when = entry.get("when") or k.get("approvedAt") or ""
             did = entry.get("did") or "; ".join(c[2] for c in k["commits"])
             clip_url = entry.get("clip") or ""
+            earlier = False                       # a clip found by task name, not the one that was approved: say so
             if not clip_url:
                 found = reviewmedia.recordings(project, k["id"], 1)
-                if found: clip_url = "/api/clip?" + urlencode({"name": found[0]["name"]})
+                if found: clip_url, earlier = "/api/clip?" + urlencode({"name": found[0]["name"]}), True
             try: when_key = entry.get("at") or time.mktime(time.strptime(when, "%Y-%m-%d %H:%M"))
             except (ValueError, OverflowError): when_key = 0
             history_rows.append((when_key, '<div class="hrow" id="h-%s"><div class="hh"><b>%s</b> <span>%s</span> <span class="b ok">approved</span> <span class="s m">%s%s</span></div>%s%s</div>' % (
                 esc(k["id"]), esc(k["id"]), esc(k["title"]), esc(when or "date not recorded"), esc(" · build " + entry["build"][:8]) if entry.get("build") else "",
                 '<div class="s did"><b>What was done:</b> %s</div>' % esc(did) if did else '<div class="s m did">No task commits found.</div>',
-                '<div class="s"><a href="%s" target="_blank" rel="noopener">Play the clip</a></div>' % esc(clip_url) if clip_url else "")))
+                '<div class="s"><a href="%s" target="_blank" rel="noopener">%s</a></div>' % (esc(clip_url), "Play an earlier recording" if earlier else "Play the clip") if clip_url else "")))
             continue
         attributes = (' data-revision="%s" data-build="%s"' % (esc(review["id"]), esc(review["build"]))) if review else ""
         ready = bool(review and appapi.task_reader().review_clip(project, k["id"], review_state))
@@ -298,7 +299,7 @@ document.querySelectorAll("button[data-a]").forEach(b=>b.onclick=async()=>{const
   if(a==="approve"){
     const tied=b.dataset.tied==="1";
     if(!await RelayDialog.ask({heading:"Approve "+t+"?",detail:tied?"This marks "+t+" approved at 100%%.":"No clip is tied to this build yet. Approve anyway? "+t+" is marked approved at 100%%.",action:tied?"Approve":"Approve anyway"}))return;
-    r=await post("/api/task/approve",{task:t,revision,anyway:true})
+    r=await post("/api/task/approve",{task:t,revision,anyway:!tied})
   }else{
     const note=await RelayDialog.ask({heading:"Reject "+t,detail:"The task opens again and the AIs fix it next.",fieldLabel:"What is wrong?",action:"Reject and reopen"});
     if(!note)return;

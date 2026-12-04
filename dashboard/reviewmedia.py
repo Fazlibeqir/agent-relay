@@ -33,14 +33,17 @@ def recordings(project, task, limit=6):
         try:
             if meta.stat().st_size > SIDECAR_MAX: continue
             data = json.loads(meta.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError): continue
+        except (OSError, ValueError, RecursionError): continue          # a bad or hostile file is skipped, never a failed page
         if not isinstance(data, dict): continue
-        names = {t.upper() for t in re.split(r"[/,\s]+", str(data.get("task", ""))) if t}
+        names = {t.upper() for t in re.split(r"[/,\s]+", str(data.get("task", ""))[:200]) if t}
         clip = meta.with_suffix(".mp4")
         if task.upper() not in names or not clip.is_file(): continue
         seconds = data.get("duration_seconds")
-        found.append({"name": clip.name, "camera": str(data.get("camera") or ""), "scenario": str(data.get("scenario") or clip.stem),
-                      "seconds": float(seconds) if isinstance(seconds, (int, float)) else None, "commit": str(data.get("commit") or "")[:40]})
+        try: seconds = float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None
+        except (OverflowError, ValueError): seconds = None
+        if seconds is not None and not math.isfinite(seconds): seconds = None
+        found.append({"name": clip.name, "camera": str(data.get("camera") or "")[:20], "scenario": str(data.get("scenario") or clip.stem)[:120],
+                      "seconds": seconds, "commit": str(data.get("commit") or "")[:40]})
     found.sort(key=lambda c: (c["scenario"], 0 if c["camera"] == "chase" else 1, c["camera"]))
     return found[:limit]
 

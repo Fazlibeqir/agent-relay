@@ -1318,6 +1318,7 @@ function buildSetTabs(){
   if(access&&access.dataset.available==="1")extra.push({id:"project-access",el:access,label:"Project access"});
   extra.push({id:"rolebox",el:$("#rolebox"),label:"Roles",inCard:true,noBar:true},{id:"toolscard",el:toolsCard,label:"AI tools & sign-ins"},{id:"phonecard",el:$("#phonecard"),label:"Phones"});
   const tabs=[...own,...extra].filter(t=>t.el);if(!tabs.length)return;
+  tabs.forEach(t=>{t.el.setAttribute("role","tabpanel");t.el.setAttribute("aria-labelledby","tab-"+t.id)});
   const short={"sec-who":"Who does the work","sec-mode":"How it runs","sec-backups":"Backups & limits","sec-fail":"When things go wrong","sec-perm":"Permissions","sec-adv":"Advanced"};
   let cur=null;try{cur=sessionStorage.getItem("settab")}catch{}
   if(!tabs.some(t=>t.id===cur))cur=tabs[0].id;
@@ -1327,12 +1328,14 @@ function buildSetTabs(){
     const sb=card&&card.querySelector(".setbar");if(sb)sb.hidden=!!t.noBar;               // Roles have their own save buttons
     bar.querySelectorAll("button").forEach(b=>{const on=b.dataset.t===id;b.setAttribute("aria-selected",String(on));b.tabIndex=on?0:-1});
     const on=bar.querySelector('[aria-selected="true"]');if(on&&bar.scrollWidth>bar.clientWidth)bar.scrollLeft=Math.max(0,on.offsetLeft-24)};   // on a phone the strip scrolls: keep the chosen tab in view
+  const hadFocus=bar.contains(document.activeElement)?document.activeElement.dataset.t:null;       // a refresh rebuilds the strip: do not drop the keyboard focus
   bar.replaceChildren(...tabs.map(t=>{const b=document.createElement("button");b.type="button";b.setAttribute("role","tab");b.dataset.t=t.id;b.id="tab-"+t.id;
     b.textContent=short[t.id]||t.label;b.setAttribute("aria-controls",t.id);b.onclick=()=>show(t.id);return b}));
   bar.onkeydown=ev=>{const i=tabs.findIndex(t=>t.id===cur);let n=-1;
     if(ev.key==="ArrowRight")n=(i+1)%tabs.length;else if(ev.key==="ArrowLeft")n=(i-1+tabs.length)%tabs.length;else if(ev.key==="Home")n=0;else if(ev.key==="End")n=tabs.length-1;
     if(n>=0){ev.preventDefault();show(tabs[n].id);bar.querySelector('[data-t="'+tabs[n].id+'"]').focus()}};
-  show(cur)}
+  show(cur);
+  if(hadFocus){const back=bar.querySelector('[data-t="'+hadFocus+'"]');if(back)back.focus()}}
 async function saveSettings(){
   const roles={};
   for(const [r] of ROLES){const prov=$("#p_"+r).value;const o={provider:prov};if(prov!=="none"){const m=$("#m_"+r).value.trim(),ef=$("#e_"+r).disabled?"":$("#e_"+r).value.trim();if(m)o.model=m;if(ef)o.effort=ef;
