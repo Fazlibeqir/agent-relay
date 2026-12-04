@@ -31,7 +31,7 @@ A completed benchmark exits zero even when its generic_test_filter_accepted fiel
 
 Limit any future integration to successful verbose output, retain original logs and exit status, and send full failure evidence to the reviewer. Compare Git's own compact flags as a baseline. Compare representative completed tasks with the same models before claiming cost savings.
 
-TokenEconomizer and pxpipe were not installed or evaluated in this trial.
+TokenEconomizer and pxpipe were evaluated separately afterward; see [their Windows trial](CONTEXT-TOOLS-WINDOWS.md). Neither is enabled in Relay.
 
 Upstream sources
 

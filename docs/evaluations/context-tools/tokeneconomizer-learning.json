@@ -1,0 +1,7 @@
+{
+  "fixture": "four synthetic Codex transcripts; no commands executed",
+  "learned_command_repair": true,
+  "rendered_fact": "# environment facts learned from earlier sessions in this repository\n- `rake test \u2026` fails here with command not found; `bundle exec rake test \u2026` works.\n",
+  "optimizer_tokens": 0.0,
+  "live_hook_or_cost_savings_verified": false
+}
