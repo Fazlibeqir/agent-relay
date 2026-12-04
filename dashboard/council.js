@@ -109,6 +109,9 @@ function drawRun(){
     <p id="pl-step" class="big" style="font-size:16px;margin:8px 0" role="status" aria-live="polite">${running?esc(r.step||"Working…"):esc(r.outcome||r.error||"")}</p>
     ${running?`<p class="mute small" style="margin:0 0 6px">${esc(r.drafter)} writes, ${esc((r.reviewers||[]).join(", "))} review. You can leave this page; it keeps going while the app is open.</p>`:""}
     ${r.error?`<p class="bad" role="alert">${esc(r.error)}</p>`:""}
+    ${!running&&r.final?`<div class="small" role="status">${(r.taskTransfers||[]).length
+      ?r.taskTransfers.map((item,index)=>`<p><b>Added to ${esc(item.board)}:</b> ${item.tasks.map(esc).join(", ")}<br><span class="mute" style="overflow-wrap:anywhere">${esc(item.path)}</span>${item.currentDraft?"":"<br>These tasks were already present. Re-adding a plan does not update their descriptions; check them against the latest draft."}<br><button data-task-board="${index}">Open task board</button></p>`).join("")
+      :"<p><b>No task board linked to this plan.</b> Use Add to Tasks to queue its work. If you added it before, open that project's Tasks tab. Saving a plan does not start implementation.</p>"}</div>`:""}
     ${r.draft&&r.draft.state==="writing"?'<p class="mute small">The first draft is being written…</p>':""}
     ${rounds}
     <div class="row2" style="margin:10px 0">
@@ -124,6 +127,7 @@ function drawRun(){
   const sv=$("#pl-save");if(sv)sv.onclick=async()=>{const a=await post("/api/council/save",{run:r.id});$("#pl-act").className="small "+(a.ok?"ok":"bad");$("#pl-act").textContent=a.ok?"Saved as "+a.path+" in your project. It is not committed.":a.error};
   const add=$("#pl-tasks");
   if(add)add.onclick=()=>addPlanTasks(r.id,add);
+  box.querySelectorAll("[data-task-board]").forEach(button=>button.onclick=()=>openPlanTaskBoard(r.taskTransfers[Number(button.dataset.taskBoard)],button));
   const cp=$("#pl-copy");if(cp)cp.onclick=async()=>{try{await navigator.clipboard.writeText(PL.docText);$("#pl-act").className="small ok";$("#pl-act").textContent="Copied."}catch(e){$("#pl-act").className="small bad";$("#pl-act").textContent="Could not copy: select the text and copy it."}};
 }
 async function addPlanTasks(run,button){
@@ -157,15 +161,34 @@ async function addPlanTasks(run,button){
       result.warnings?.[0]||""
     ].filter(Boolean).join(" ");
     status.className="small "+(result.ok?"ok":"bad");
+    PL.run.taskTransfers=result.taskTransfers||[];
+    drawRun();
+    $("#pl-act").textContent=status.textContent;
+    $("#pl-act").className=status.className;
   }catch(error){
     status.className="small bad";
     status.textContent=error.message||"Could not add tasks.";
   }finally{button.disabled=false}
 }
+async function openPlanTaskBoard(transfer,button){
+  const status=$("#pl-act");
+  try{
+    if(transfer.path!==WZ.project.path){
+      if(!await RelayDialog.ask({heading:"Open task board?",detail:`Switch to ${transfer.board}.\n${transfer.path}\n\nThis opens its tasks. It does not start building.`,action:"Open task board",trigger:button}))return;
+      const result=await post("/api/project",{path:transfer.path});
+      if(!result.ok)throw Error(result.error);
+      clearInterval(PL.timer);PL.opts=null;PL.run=null;PL.runId=null;PL.doc=null;PL.docText="";
+      await boot();
+    }
+    TT.filter="all";TT.q="";TT.page=1;TT.touched=true;
+    showTab("tasks");
+    await drawTasksTab(transfer.tasks[0]);
+  }catch(error){status.className="small bad";status.textContent=error.message||"Could not open the task board."}
+}
 async function loadPast(){
   const box=$("#pl-past");if(!box)return;let r;try{r=await get("/api/council/runs")}catch(e){return}
   if(!r.ok||!r.runs.length)return;
-  box.innerHTML=`<div class="card"><h2>Earlier runs</h2><ul>${r.runs.map(x=>`<li><button data-run="${esc(x.id)}" style="border:0;padding:2px 0;text-align:left;background:none;text-decoration:underline">${esc(whenText(x.started))}</button> <span class="mute small">${esc(PL_STATE[x.state]||x.state)}${x.outcome?" - "+esc(x.outcome.slice(0,90)):x.goal?": "+esc(x.goal):""}</span></li>`).join("")}</ul></div>`;
+  box.innerHTML=`<div class="card"><h2>Earlier runs</h2><ul>${r.runs.map(x=>`<li><button data-run="${esc(x.id)}" style="border:0;padding:2px 0;text-align:left;background:none;text-decoration:underline">${esc(whenText(x.started))}</button> <span class="mute small">${esc(PL_STATE[x.state]||x.state)}${x.outcome?" - "+esc(x.outcome.slice(0,90)):x.goal?": "+esc(x.goal):""} · ${(x.taskTransfers||[]).length?"Tasks added to "+x.taskTransfers.map(item=>esc(item.board)).join(", "):"No task link saved"}</span></li>`).join("")}</ul></div>`;
   box.querySelectorAll("[data-run]").forEach(b=>b.onclick=async()=>{PL.runId=b.dataset.run;PL.doc=null;PL.docText="";await refreshRun();if(PL.run&&PL.run.state==="running")pollRun();$("#pl-run").scrollIntoView({block:"start"})});
 }
 
