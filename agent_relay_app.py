@@ -21,7 +21,7 @@ def unblock_download():
             except OSError: pass
 
 
-import about, appmenu, appapi, osops, server
+import about, appmenu, appapi, appupdate, osops, server
 
 ASSETS = base / "assets"
 SPLASH = """<!doctype html><meta charset="utf-8"><title>Agent Relay</title>
@@ -170,6 +170,7 @@ def main(args):
     srv, options = server.setup(args)
     server.Handler.on_open_project = open_project_window if not options.open and not os.environ.get("AGENT_RELAY_NO_WINDOW") else None
     url = f"http://{options.host}:{srv.server_port}/"
+    if not os.environ.get("AGENT_RELAY_NO_WINDOW"): appupdate.start_background()
     with srv:
         if os.environ.get("AGENT_RELAY_NO_WINDOW"):
             try:
