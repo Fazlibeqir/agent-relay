@@ -15,6 +15,8 @@ import sys
 sys.path.insert(0, str(HERE))
 import about
 import appapi
+import appupdate
+import services
 import harness
 import phases
 import copilot_usage as copilot_quota
@@ -1028,6 +1030,19 @@ class Handler(BaseHTTPRequestHandler):
                     r = phone.tailscale_serve(act == "on")
                     return reply(r, 200 if r.get("ok") or r.get("needsEnable") else 400)
                 return reply({"ok": False, "error": "unknown action"}, 400)
+            if path == "/api/update/check": return reply(appupdate.check(force=True))
+            if path == "/api/update/download": return reply(appupdate.download())
+            if path == "/api/update/mode":
+                try: appupdate.set_mode(str(body.get("mode", "")))
+                except ValueError as exc: return reply({"ok": False, "error": str(exc)}, 400)
+                return reply(appupdate.status())
+            if path == "/api/update/apply":
+                ok, message = appupdate.relaunch(str(Handler.relay or ""))
+                if not ok: return reply({"ok": False, "error": message}, 400)
+                reply({"ok": True, "message": message}); threading.Thread(target=(Handler.on_quit or Handler.srv.shutdown), daemon=True).start(); return
+            if path == "/api/services/launch":
+                ok, message = services.launch(str(body.get("id", "")), Handler.relay)
+                return reply({"ok": ok, "message": message, "services": services.status(Handler.relay)}, 200 if ok else 400)
             if path == "/api/quit":
                 reply({"ok": True}); threading.Thread(target=(Handler.on_quit or Handler.srv.shutdown), daemon=True).start(); return
             if path == "/api/notifications/show":
@@ -1351,6 +1366,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, "not found", "text/plain")
             if p == "/api/env": return reply(appapi.environment())
             if p == "/api/about": return reply(about.info())
+            if p == "/api/update/status": return reply(appupdate.status())
+            if p == "/api/services": return reply({"services": services.status(self.relay)})
             if p == "/api/requests": return reply({"requests": appapi.list_requests(self.relay) if self.relay else []})
             if p == "/api/docs":
                 d = {"proposal": "", "plan": ""}

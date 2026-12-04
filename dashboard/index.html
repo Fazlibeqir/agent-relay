@@ -30,6 +30,10 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .big{font-size:20px;font-weight:650}.row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mute)}.dot.on{background:var(--ok);animation:p 1.2s infinite}
 @keyframes p{50%{opacity:.35}}
+.upbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;border-color:var(--acc)}.upbar[hidden]{display:none}.upbar .upmsg{flex:1;min-width:200px}
+.upbar progress{width:140px;height:8px}
+.svc{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}.svc:last-child{border:0}.svc .sn{flex:1;min-width:0}.svc .sn b{font-size:13px}
+.sdot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}.sdot.up{background:var(--ok)}.sdot.wait{background:var(--warn);animation:p 1.2s infinite}
 .lv{margin-bottom:12px;overflow:hidden;border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
 .lv-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.lv-head h2{margin:0;color:var(--ink);font-size:14px}.lv-sum{font-size:13px;font-weight:600;flex:1}
 .lv-live{font-size:10px;font-weight:800;letter-spacing:.1em;padding:2px 9px;border-radius:999px;background:#e5484d;color:#fff;animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}.lv-live[hidden]{display:none}
@@ -162,6 +166,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
     <span id="runner-update-info" class="mute small"></span>
     <span id="runner-update-status" class="small" role="status"></span>
   </div>
+  <div id="updatebar" class="card upbar" role="status" hidden><span id="upmsg" class="upmsg"></span><progress id="upprog" max="100" hidden></progress><button id="upgo" class="go"></button><a id="upnotes" href="#" data-ext="" class="small" hidden>What's new</a></div>
   <div id="reqbox"></div>
 
   <div id="tab-overview">
@@ -190,6 +195,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
         <p id="harness-lesson" class="small mute" hidden></p>
       </details>
     </details>
+    <div class="card" id="svccard" hidden><div class="row2" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Launch</h2><span class="mute small">start what a project needs when it is stopped</span></div><div id="svclist"></div><div id="svcmsg" class="small mute" role="status"></div></div>
     <div class="cols">
       <div class="card"><h2>Next in line</h2><div id="nexttasks" class="mute">loading…</div></div>
       <div class="card"><h2>Needs you</h2><div id="needsyou"><div class="needbig" id="needcount">–</div><div class="mute small" id="needlabel" style="margin:2px 0 8px">tasks waiting for your review</div>
@@ -224,6 +230,14 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
       <p class="mute small" id="setnote" style="margin:10px 0 0"></p></div>
     <div class="card"><h2>AI tools and sign-ins</h2><div id="dashtools"></div><div id="customarea"></div></div>
     <div class="card" id="phonecard"><h2>Phones</h2><div id="phonebox" class="mute">loading…</div></div>
+    <div class="card" id="updatecard"><h2>App updates</h2>
+      <p class="small" id="upcur"></p>
+      <fieldset style="border:0;padding:0;margin:0" id="upmodes"><legend class="small mute">When a newer version is released</legend>
+        <label class="small"><input type="radio" name="upmode" value="auto"> Download it in the background and tell me when it is ready</label><br>
+        <label class="small"><input type="radio" name="upmode" value="ask"> Tell me, and download only when I press the button</label><br>
+        <label class="small"><input type="radio" name="upmode" value="off"> Never check by itself</label></fieldset>
+      <p class="small mute" style="margin:8px 0">The app only restarts when you press Restart. A relay that is running keeps running. Downloads come from this project's GitHub releases and are checked against the release's checksum file.</p>
+      <div class="row2"><button id="upcheck">Check now</button><span id="upstatus" class="small mute" role="status"></span></div></div>
   </div>
 </div>
 </main>
@@ -1161,11 +1175,51 @@ async function tick(){
     const [st,wizard]=await Promise.all([get("/api/state"),get("/api/wizard")]);
     if(MODE!=="dash"||WZ?.project?.path!==project||wizard.project.path!==project)return;
     preserveView(()=>{WZ=wizard;render(st);renderNextTasks(st);headerButtons()});
+    if(!window.SVC_SEEN){window.SVC_SEEN=1;refreshServices()}                // first draw as soon as the dashboard shows, then every 10 s
     await refreshTaskProgress();
   }catch(e){$("#status").textContent="NO DATA";$("#status").className="pill stop"}
   finally{tickBusy=false}
 }
 
+/* ---- app updates and the Launch card ---- */
+let UP={};
+async function refreshUpdate(){
+  let u;try{u=await get("/api/update/status")}catch{return}
+  UP=u;const bar=$("#updatebar");if(!bar)return;
+  const show=u.supported&&(u.ready||u.state==="downloading"||(u.newer&&u.mode!=="auto")||(u.newer&&u.error));
+  bar.hidden=!show;
+  const go=$("#upgo"),prog=$("#upprog"),notes=$("#upnotes");
+  if(show){
+    prog.hidden=u.state!=="downloading";if(!prog.hidden)prog.value=u.progress||0;
+    notes.hidden=!u.url;if(u.url){notes.href=u.url;notes.dataset.ext=u.url}
+    if(u.ready){$("#upmsg").textContent="Agent Relay "+u.ready+" is ready. You have "+u.current+".";go.textContent="Restart to update";go.hidden=false;go.dataset.act="apply"}
+    else if(u.state==="downloading"){$("#upmsg").textContent="Downloading Agent Relay "+u.latest+"…";go.hidden=true}
+    else{$("#upmsg").textContent=(u.error||"Agent Relay "+u.latest+" is available. You have "+u.current+".");go.textContent=u.error?"Try again":"Download";go.hidden=false;go.dataset.act="download"}}
+  const cur=$("#upcur");if(cur){cur.textContent="You have version "+u.current+(u.supported?(u.latest&&!u.newer?". This is the newest.":u.newer?". Version "+u.latest+" is available.":"."):". "+(u.note||""));
+    document.querySelectorAll('input[name="upmode"]').forEach(r=>{r.checked=r.value===u.mode;r.disabled=!u.supported});
+    $("#upcheck").disabled=!u.supported;
+    $("#upstatus").textContent=u.error||(u.checkedAt?"Checked "+new Date(u.checkedAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"")}}
+$("#upgo").onclick=async()=>{
+  if($("#upgo").dataset.act==="download"){const r=await post("/api/update/download");UP=r;refreshUpdate();return}
+  const ok=await RelayDialog.ask({heading:"Restart to update?",detail:"Agent Relay "+UP.ready+" opens and this window closes. A relay that is running keeps running. Other open project windows stay on the old version until you close and reopen them.",action:"Restart"});
+  if(!ok)return;
+  const r=await post("/api/update/apply");if(!r.ok)RelayDialog.show(r.error||"The update could not be started.",true);else $("#upmsg").textContent=r.message};
+$("#upcheck").onclick=async()=>{$("#upstatus").textContent="Checking…";const r=await post("/api/update/check");UP=r;await refreshUpdate();if(!r.error&&!r.newer)$("#upstatus").textContent="You have the newest version."};
+document.addEventListener("change",async e=>{const r=e.target;if(r&&r.name==="upmode"){const res=await post("/api/update/mode",{mode:r.value});if(res.ok===false)RelayDialog.show(res.error,true);refreshUpdate()}});
+
+let SVC=[];
+function drawServices(list){
+  SVC=list||[];const card=$("#svccard");if(!card)return;
+  card.hidden=!SVC.length;
+  setLiveHTML("#svclist",SVC.map(v=>{const st=v.running?"running":v.starting?"starting…":v.installed?"stopped":"not installed";
+    return `<div class="svc" data-keep-key="svc-${esc(v.id)}"><span class="sdot ${v.running?"up":v.starting?"wait":""}" aria-hidden="true"></span><div class="sn"><b>${esc(v.name)}</b> <span class="mute small">${st}</span>${v.note?`<div class="small mute">${esc(v.note)}</div>`:""}</div>${v.canLaunch?`<button class="go" data-svc="${esc(v.id)}">Launch</button>`:""}</div>`}).join(""))}
+async function refreshServices(){if(MODE!=="dash"||document.hidden)return;try{drawServices((await get("/api/services")).services)}catch{}}
+document.addEventListener("click",async e=>{const b=e.target.closest&&e.target.closest("[data-svc]");if(!b)return;
+  const id=b.dataset.svc;
+  if(id==="containers"&&!await RelayDialog.ask({heading:"Start the project containers?",detail:"This runs docker compose up -d in the project folder. The first start can download images.",action:"Start"}))return;
+  b.disabled=true;const r=await post("/api/services/launch",{id});$("#svcmsg").textContent=r.message||r.error||"";if(r.services)drawServices(r.services);setTimeout(refreshServices,3000)});
+refreshUpdate();setInterval(()=>refreshUpdate(),30000);setInterval(()=>{if(UP.state==="downloading")refreshUpdate()},3000);
+refreshServices();setInterval(()=>refreshServices(),10000);
 let notificationProject="",seenRelayEvents=new Set(),nativeNotifications=false;
 const notificationButton=$("#btnnotify");
 get("/api/notifications/status").then(status=>{nativeNotifications=status.native;refreshNotificationLabel()}).catch(()=>{});
@@ -1420,7 +1474,7 @@ function buildSetTabs(){
   const toolsCard=$("#dashtools")&&$("#dashtools").closest(".card");if(toolsCard&&!toolsCard.id)toolsCard.id="toolscard";
   const access=$("#project-access"),extra=[];
   if(access&&access.dataset.available==="1")extra.push({id:"project-access",el:access,label:"Project access"});
-  extra.push({id:"rolebox",el:$("#rolebox"),label:"Roles",inCard:true,noBar:true},{id:"toolscard",el:toolsCard,label:"AI tools & sign-ins"},{id:"phonecard",el:$("#phonecard"),label:"Phones"});
+  extra.push({id:"rolebox",el:$("#rolebox"),label:"Roles",inCard:true,noBar:true},{id:"toolscard",el:toolsCard,label:"AI tools & sign-ins"},{id:"phonecard",el:$("#phonecard"),label:"Phones"},{id:"updatecard",el:$("#updatecard"),label:"App updates"});
   const tabs=[...own,...extra].filter(t=>t.el);if(!tabs.length)return;
   tabs.forEach(t=>{t.el.setAttribute("role","tabpanel");t.el.setAttribute("aria-labelledby","tab-"+t.id)});
   const short={"sec-who":"Who does the work","sec-mode":"How it runs","sec-backups":"Backups & limits","sec-fail":"When things go wrong","sec-perm":"Permissions","sec-adv":"Advanced"};

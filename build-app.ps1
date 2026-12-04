@@ -30,7 +30,7 @@ if (Test-Path dist\AgentRelay) { Remove-Item dist\AgentRelay -Recurse -Force }
 	--add-data "$Kit\dashboard\dialogs.js;." --add-data "$Kit\dashboard\dialogs.css;." --add-data "$Kit\dashboard\phone.html;." --add-data "$Kit\dashboard\council.js;." --add-data "$Kit\VERSION;." `
 	--add-data "$bootstrapper;." `
 	--add-data "$Kit\template;template" --add-data "$Kit\relay.settings.example.json;." --add-data "$Kit\assets;assets" `
-	--hidden-import appapi --hidden-import speech --hidden-import about --hidden-import appmenu --hidden-import osops --hidden-import planner --hidden-import customai --hidden-import existing --hidden-import digest --hidden-import reviewhistory --hidden-import phone --hidden-import copilot_usage --hidden-import segno --collect-data tzdata `
+	--hidden-import appapi --hidden-import speech --hidden-import about --hidden-import appmenu --hidden-import osops --hidden-import planner --hidden-import customai --hidden-import existing --hidden-import digest --hidden-import reviewhistory --hidden-import appupdate --hidden-import services --hidden-import phone --hidden-import copilot_usage --hidden-import segno --collect-data tzdata `
 	--collect-all webview `
 	agent_relay_app.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
