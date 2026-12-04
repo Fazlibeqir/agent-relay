@@ -7,7 +7,7 @@ The AIs get no shell: planner._provider_cmd gives them file tools only, and thei
 
 The flow per round:  draft (round 1) or revise (later rounds)  ->  every reviewer, in parallel  ->  stop when all approve, else revise and repeat.
 A reviewer that fails, hits a usage limit or writes nothing is recorded as skipped; it never fails the run."""
-import hashlib, json, os, pathlib, re, shutil, subprocess, threading, time, uuid
+import hashlib, json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, uuid
 
 import appapi, planner
 
@@ -553,11 +553,12 @@ def load(relay, rid):
 
 
 def public(run):
-    """The run as the page sees it: no folder path, no internal flags, plus the list of documents."""
+    """The run's documents and task destinations, without the internal run folder or flags."""
     rd = pathlib.Path(run["dir"])
     docs = sorted(p.relative_to(rd).as_posix() for p in (rd / "rounds").glob("*/*.md")) if (rd / "rounds").is_dir() else []
     keep = ("id", "state", "kind", "source", "goal", "drafter", "reviewers", "maxRounds", "rounds", "step", "started", "ended", "pack", "calls", "final", "outcome", "error", "draft")
     out = {k: run.get(k) for k in keep}; out["docs"] = docs; out["now"] = time.time(); out["ok"] = True
+    out["taskTransfers"] = task_transfers(run)
     return out
 
 
@@ -571,7 +572,7 @@ def list_runs(relay):
     if root.is_dir():
         for d in sorted(root.iterdir(), reverse=True)[:15]:
             run = RUNS.get(d.name) or load(relay, d.name)
-            if run: out.append({"id": run["id"], "state": run["state"], "goal": (run.get("goal") or "")[:100], "started": run.get("started"), "outcome": run.get("outcome", ""), "drafter": run.get("drafter")})
+            if run: out.append({"id": run["id"], "state": run["state"], "goal": (run.get("goal") or "")[:100], "started": run.get("started"), "outcome": run.get("outcome", ""), "drafter": run.get("drafter"), "taskTransfers": task_transfers(run)})
     return {"ok": True, "runs": out}
 
 
@@ -598,6 +599,47 @@ def save_to_project(relay, rid):
 
 PLAN_IMPORT_LOCK = threading.Lock()
 MILESTONE = re.compile(r"^\s*(?:#{3,5}\s+|[-*]\s+)?(?:\*\*)?(M\d+(?:\.\d+)?[a-z]?)[.:]\s*(.+)$", re.I)
+
+
+def task_transfers(run):
+    try:
+        rows = json.loads((pathlib.Path(run["dir"]) / "task-transfers.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    current = hashlib.sha256(_read(pathlib.Path(run["dir"]) / run["final"]).encode("utf-8")).hexdigest() if run.get("final") else ""
+    return [{**row, "currentDraft": bool(row.get("revision")) and row["revision"] == current} for row in rows
+            if isinstance(row, dict) and isinstance(row.get("path"), str)
+            and isinstance(row.get("board"), str) and isinstance(row.get("tasks"), list)
+            and all(isinstance(task, str) and re.fullmatch(r"T\d+[a-z]?", task) for task in row["tasks"])]
+
+
+def record_task_transfer(run, root, revision, tasks, existing=()):
+    """Keep the destination separately from run.json, which a planning thread also writes."""
+    rows = task_transfers(run)
+    path = str(root.resolve())
+    known = {task for item in rows if item["path"] == path for task in item["tasks"]}
+    # Existing tasks retain their original draft; importing again does not rewrite them.
+    for digest, ids in ((revision, tasks), ("", [task for task in existing if task not in known])):
+        if not ids:
+            continue
+        row = next((item for item in rows if item["path"] == path and item.get("revision") == digest), None)
+        if row is None:
+            row = {"path": path, "board": root.name, "revision": digest, "tasks": []}
+            rows.append(row)
+        row["tasks"] = list(dict.fromkeys(row["tasks"] + list(ids)))
+        row["at"] = time.time()
+    for item in rows:
+        item.pop("currentDraft", None)
+    directory = pathlib.Path(run["dir"])
+    with tempfile.NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as file:
+        temporary = pathlib.Path(file.name)
+        json.dump(rows, file, indent=2)
+    try:
+        temporary.replace(directory / "task-transfers.json")
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def plan_task_entries(text, kind, goal):
@@ -660,11 +702,20 @@ def transfer_plan(relay, rid, destination="", revision=""):
             context = f"{source}\nLatest draft: {run['final']}\n\n{item['description']}"
             result = appapi.add_task(root, item["title"], context[:3000])
             if not result["ok"]:
-                return {**result, "added": added, "existing": existing, "board": root.name}
+                if added or existing:
+                    try:
+                        record_task_transfer(run, root, digest, added, existing)
+                    except OSError:
+                        pass
+                return {**result, "added": added, "existing": existing, "board": root.name, "taskTransfers": task_transfers(run)}
             added.append(result["task"])
             if result.get("warning"):
                 warnings.append(result["warning"])
-    return {"ok": True, "added": added, "existing": existing, "board": root.name, "warnings": warnings}
+        try:
+            record_task_transfer(run, root, digest, added, existing)
+        except OSError:
+            warnings.append("Tasks were saved, but their link could not be saved in this plan. Open the destination project to find them.")
+    return {"ok": True, "added": added, "existing": existing, "board": root.name, "warnings": warnings, "taskTransfers": task_transfers(run)}
 
 
 # ---------------------------------------------------------------- talking it through (the owner speaks or types; the primary AI answers)

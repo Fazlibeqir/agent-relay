@@ -38,6 +38,7 @@ After Start the same page is the dashboard: what is happening now with countdown
 
 ## The dashboard tabs
 
+- **Plan**: drafts stay under **Earlier runs** until you use **Add to Tasks**. Choose the project that should receive the work; an app improvement belongs on the app's board, even if you discussed it while the game was open. A transferred plan keeps the destination folder and task IDs, with **Open task board** to take you there. Re-adding a revised plan does not rewrite existing task descriptions. Review them before starting work. **Save into the project** only saves a document; it does not queue tasks or start a build.
 - **Overview**: what is happening now with countdowns, each AI's activity and usage, the **next five tasks** in line (with the AI chosen for each and its progress), what is
   waiting for you, what is done and what broke.
 - **Tasks**: every task with its status (not started, in progress, building now, needs your review, done), percent and gate count, filters and search, and the AI, model and
