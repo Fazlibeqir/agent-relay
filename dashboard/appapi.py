@@ -952,7 +952,15 @@ def list_tasks(project):
         m = re.match(r"T(\d+)([a-z]?)", p.stem); return (int(m.group(1)), m.group(2)) if m else (10 ** 9, p.stem)
     reader = task_reader()
     runtime = reader.runtime_state(project)
+    human_blocked = reader.parked(pathlib.Path(project))
     reported = relay_script(project) == "relay.sh"
+    legacy_reviews = set()
+    queue = pathlib.Path(project) / "PLAYTEST_QUEUE.md"
+    if reported and queue.is_file():
+        approved = {item["task"] for item in owner_requests(project) if item["kind"] == "approved"}
+        for line in queue.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            match = re.match(r"^(T\d+[a-z]?)\b", line)
+            if match and "NEEDS OWNER" not in line and match[1] not in approved: legacy_reviews.add(match[1])
     for f in sorted(d.glob("T*.md"), key=key):
         text = f.read_text(encoding="utf-8-sig", errors="replace")
         lines = text.splitlines()
@@ -964,7 +972,7 @@ def list_tasks(project):
         history = runtime.get("reviews", {}).get(f.stem, [])
         pending_review = bool(history and history[-1].get("status") == "pending" and progress["state"] != "done")
         clip = reader.review_clip(project, f.stem, runtime) if pending_review else None
-        capture_pending = (progress["state"] == "owner" or (reported and pending_review)) and not clip
+        capture_pending = progress["state"] != "done" and f.stem not in human_blocked and (progress["state"] == "owner" or (reported and pending_review) or f.stem in legacy_reviews) and not clip
         out.append({"id": f.stem, "title": title, "fixRequested": fix_open, "rec": rec or {"provider": "", "model": "", "effort": "", "raw": ""},
                     **progress, "capturePending": capture_pending, "reviewReady": bool(clip), "parallelFailures": reader.parallel_failures(project, f.stem)})
     return out
@@ -1036,8 +1044,8 @@ def next_tasks(project, n=5):
         for line in q.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"^(T\d+[a-z]?)\b", line)
             if m: parked.add(m.group(1))
-    standard = relay_script(p) == "relay-files.sh"
-    todo = [t for t in tasks if (t["state"] == "todo" or (standard and t.get("capturePending"))) and t["id"] not in parked]
+    parked -= {t["id"] for t in tasks if t.get("capturePending")}
+    todo = [t for t in tasks if (t["state"] == "todo" or t.get("capturePending")) and t["id"] not in parked]
     runtime = task_reader().runtime_state(p)
     todo.sort(key=lambda t: (t["id"] != current, task_reader().scheduling(t, runtime)))
     out = []

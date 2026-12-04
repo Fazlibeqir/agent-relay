@@ -133,6 +133,15 @@ class TaskProgress(unittest.TestCase):
         self.assertIn("Progress not reported", page)
         self.assertNotIn("None%", page)
 
+    def test_legacy_custom_review_without_a_clip_remains_automatic_work(self):
+        self.task("# T01\nStatus: In progress | Completion: 50%\n")
+        (self.root / "relay.sh").touch()
+        (self.root / "PLAYTEST_QUEUE.md").write_text("T01 — Camera — Inspect the camera\n", encoding="utf-8")
+        self.assertTrue(appapi.list_tasks(self.root)[0]["capturePending"])
+        queue = appapi.next_tasks(self.root)
+        self.assertEqual(queue["waitingCount"], 0)
+        self.assertEqual(queue["next"][0]["id"], "T01")
+
     def test_automatic_retry_note_is_not_a_human_review_card(self):
         self.task("# T01\n- [ ] AUTO: Repair\n- [ ] HUMAN: Review\n")
         (self.root / "relay-files.sh").touch()
