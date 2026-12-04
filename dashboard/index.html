@@ -30,6 +30,39 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .big{font-size:20px;font-weight:650}.row{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:var(--mute)}.dot.on{background:var(--ok);animation:p 1.2s infinite}
 @keyframes p{50%{opacity:.35}}
+.lv{margin-bottom:12px;overflow:hidden;border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}
+.lv-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.lv-head h2{margin:0;color:var(--ink);font-size:14px}.lv-sum{font-size:13px;font-weight:600;flex:1}
+.lv-live{font-size:10px;font-weight:800;letter-spacing:.1em;padding:2px 9px;border-radius:999px;background:#e5484d;color:#fff;animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}.lv-live[hidden]{display:none}
+.lv-hide{font-size:12px;padding:3px 12px;border-radius:999px}
+.lv-flow{position:relative;display:flex;flex-direction:column;align-items:center;gap:44px;padding:20px 8px 18px;border-radius:12px;background:radial-gradient(circle at 1px 1px,color-mix(in srgb,var(--ink) 16%,transparent) 1px,transparent 0) 0 0/18px 18px,linear-gradient(180deg,color-mix(in srgb,var(--acc) 9%,var(--card)),var(--card))}
+.lv-row{position:relative;z-index:1;display:flex;flex-wrap:wrap;justify-content:center;gap:16px;width:100%}
+.lv-node{position:relative;z-index:1;overflow:hidden;display:flex;gap:12px;align-items:flex-start;min-width:200px;max-width:290px;padding:12px 14px;border-radius:14px;border:2px solid color-mix(in srgb,var(--c,var(--mute)) 65%,var(--card));background:linear-gradient(135deg,color-mix(in srgb,var(--c,var(--mute)) 32%,var(--card)),color-mix(in srgb,var(--c,var(--mute)) 8%,var(--card)));box-shadow:0 6px 16px color-mix(in srgb,var(--c,var(--mute)) 22%,transparent)}
+.lv-node.on{border-color:var(--c);box-shadow:0 0 0 2px var(--c),0 0 28px color-mix(in srgb,var(--c) 65%,transparent);animation:lvbreathe 2.4s ease-in-out infinite;animation-delay:var(--ph,0s)}
+.lv-node.on:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--c) 40%,transparent) 50%,transparent 70%);background-size:250% 100%;animation:lvsweep 2.4s linear infinite;animation-delay:var(--ph,0s)}
+.lv-node.fin{border-color:var(--ok);background:linear-gradient(135deg,color-mix(in srgb,var(--ok) 26%,var(--card)),color-mix(in srgb,var(--ok) 6%,var(--card)))}
+.lv-av{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:21px;line-height:1;background:linear-gradient(135deg,var(--c,var(--mute)),color-mix(in srgb,var(--c,var(--mute)) 55%,#000));box-shadow:0 3px 10px color-mix(in srgb,var(--c,var(--mute)) 55%,transparent)}
+.lv-node.on .lv-av{animation:lvring 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}
+.lv-info{min-width:0;flex:1}.lv-info .who{font-weight:700;font-size:14px;overflow-wrap:anywhere}.lv-info .st{font-size:12px;margin-top:3px}
+.lv-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.lv-tag{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.lv-pill{font-size:10px;font-weight:800;letter-spacing:.06em;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.lv-pill.on{background:var(--c);color:#fff;animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}.lv-pill.done{background:var(--ok);color:#fff}.lv-pill.idle{background:var(--bar);color:var(--mute)}
+.lv-bar{height:7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 14%,transparent);margin-top:7px;overflow:hidden}
+.lv-bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 60%,#fff),var(--c))}
+.lv-bar.over i{background:linear-gradient(90deg,var(--warn),#ff7a45);animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}
+.lv-barnote{font-size:11px;color:var(--mute);margin-top:2px}
+.lv-wires{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0;overflow:visible}
+.lv-wires path{fill:none;stroke:color-mix(in srgb,var(--mute) 55%,transparent);stroke-width:3;stroke-linecap:round}
+.lv-wires path.flow{stroke-dasharray:7 6;animation:lvflow .8s linear infinite}.lv-wires path.done{stroke:var(--ok)}
+.lv-wires polygon{fill:color-mix(in srgb,var(--mute) 55%,transparent)}.lv-wires polygon.done{fill:var(--ok)}
+@keyframes lvflow{to{stroke-dashoffset:-13}}
+@keyframes lvblink{50%{opacity:.55}}
+@keyframes lvbreathe{50%{transform:scale(1.025)}}
+@keyframes lvsweep{from{background-position:130% 0}to{background-position:-130% 0}}
+@keyframes lvring{50%{box-shadow:0 0 0 8px color-mix(in srgb,var(--c) 32%,transparent)}}
+.lv-log{margin-top:14px;padding:8px 10px;max-height:210px;overflow-y:auto;border-radius:10px;border:1px solid var(--line);background:color-mix(in srgb,var(--card) 88%,var(--ink) 12%);font:12px/1.55 ui-monospace,Consolas,monospace}
+.lv-log div{padding:1px 0;overflow-wrap:anywhere}.lv-log div:before{content:"› ";color:var(--acc);font-weight:700}.lv-log .blocked{color:var(--warn)}.lv-log .recovered{color:var(--ok)}
+@media (prefers-reduced-motion:reduce){.lv-node.on,.lv-node.on:after,.lv-node.on .lv-av,.lv-pill.on,.lv-live,.lv-bar.over i,.lv-wires path.flow{animation:none}}
 .act{font:12px ui-monospace,Consolas,monospace;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 ul{list-style:none;margin:0;padding:0}li{padding:3px 0;border-bottom:1px solid var(--line);font-size:13px}li:last-child{border:0}
 .bad{color:var(--bad)}.ok{color:var(--ok)}.warnc{color:var(--warn)}a{color:inherit}
@@ -138,6 +171,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
         <span id="mode-note" class="mute small" role="status"></span></div>
       <div class="row2" style="margin-top:10px"><button id="workspace-add" hidden>Add a task</button><button id="workspace-plan" hidden>Plan with AI</button><button id="workspace-configure" hidden>Configure local runner</button></div>
     </div>
+    <div class="card lv" id="liveview" aria-label="Live view of who is doing what"><div class="lv-head"><h2>Live view</h2><span id="lv-live" class="lv-live" hidden>LIVE</span><span id="lv-sum" class="lv-sum" role="status"></span><button id="lv-toggle" class="lv-hide" aria-expanded="true" aria-controls="lv-body">Hide</button></div><div id="lv-body"><div id="lv-flow" class="lv-flow"></div><div id="lv-log" class="lv-log" role="log" aria-live="off"></div></div></div>
     <details class="technical-details" open><summary>Technical details</summary>
       <div class="aigrid" id="providers"></div>
       <div class="small" style="margin:6px 0 14px"><a href="https://claude.ai/settings/usage" data-ext="https://claude.ai/settings/usage">View Claude plan usage</a></div>
@@ -986,6 +1020,75 @@ function renderRequests(list){
       <div class="row2" style="margin-top:8px"><input data-note="${esc(r.id)}" size="34" placeholder="Note for the AI (optional)"><button class="go" data-dec="approve" data-id="${esc(r.id)}">${esc(t.yes)}</button><button data-dec="deny" data-id="${esc(r.id)}">${esc(t.no)}</button></div></div>`}).join("")+doneHtml);
   document.querySelectorAll("[data-dec]").forEach(b=>b.onclick=async()=>{const id=b.dataset.id,n=document.querySelector('[data-note="'+id+'"]');
     const r=await post("/api/requests/decide",{id,decision:b.dataset.dec,note:n?n.value:""});if(!r.ok)RelayDialog.show(r.error,true);tick()})}
+function renderLive(s){
+  const root=$("#lv-flow");if(!root)return;
+  window.LV_LAST=s;
+  const provs=s.providers||[],byId={};provs.forEach(p=>byId[p.id]=p);
+  const calls=(s.runtime&&s.runtime.calls)||[],events=(s.runtime&&s.runtime.events)||[];
+  const now=Date.now()/1000-off;
+  const ph="-"+((Date.now()%2400)/1000).toFixed(2)+"s";            /* every animation shares one 2.4 s clock, so a redraw does not restart the motion */
+  let working=0,finished=0;
+  const ICON={Dispatcher:"🧭",Builder:"🔨",Reviewer:"🔍",Advisor:"💡"};
+  const lastCall=role=>{for(let i=calls.length-1;i>=0;i--)if(calls[i].role===role)return calls[i];return null};
+  const ago=t=>t?fmt(Math.max(0,now-t))+" ago":"";
+  const nameOf=id=>(byId[id]&&byId[id].name)||id||"";
+  const modelOf=(id,c)=>{const m=(c&&(c.reportedModel||c.requestedModel))||(byId[id]&&byId[id].model)||"";return m==="copilot-auto"||m==="auto"?"":String(m).replace(/^opencode\//,"")};
+  const node=(tag,id,body,on,key,done,wire,doneLabel)=>{if(on)working++;else if(done)finished++;
+    const pill=on?'<span class="lv-pill on">WORKING</span>':done?`<span class="lv-pill done">${doneLabel||"DONE ✓"}</span>`:'<span class="lv-pill idle">IDLE</span>';
+    return `<div class="lv-node ${on?"on":done?"fin":""}" data-keep-key="${esc(key)}" data-on="${on?1:0}" data-done="${done?1:0}"${wire?"":' data-nowire="1"'} style="--c:${esc((byId[id]&&byId[id].color)||"")||"var(--mute)"};--ph:${ph}"><div class="lv-av" aria-hidden="true">${ICON[tag]||"•"}</div><div class="lv-info"><div class="lv-top"><span class="lv-tag">${esc(tag)}</span>${pill}</div>${body}</div></div>`};
+  const callNode=(tag,role,wire)=>{const c=lastCall(role);if(!c)return "";
+    const p=byId[c.provider]||{},live=p.live||{},on=!!(live.running&&!c.endedAt);
+    const m=modelOf(c.provider,c);
+    const st=on?`<span class="dot on"></span>${esc(live.state||"working")} · ${fmt(now-(live.start||c.startedAt))}`
+      :`<span class="mute">last call ${esc(c.outcome||"finished")} ${ago(c.endedAt||c.startedAt)}</span>`;
+    const act=on?((live.actions||[]).slice(-1)[0]||""):"";
+    return node(tag,c.provider,`<div class="who">${esc(nameOf(c.provider))}${m?` <span class="mute">· ${esc(m)}</span>`:""}</div><div class="st">${st}</div>${c.task?`<div class="small mute">${esc(c.task)}</div>`:""}${act?`<div class="act">› ${esc(act)}</div>`:""}`,on,role,!on&&c.outcome==="success",wire,"LAST OK ✓")};
+  const ph0=s.phase||{},lanes=(ph0.kind==="BUILD"&&(ph0.lanes||s.lanes))||[];
+  let builders="";
+  if(lanes.length){builders=lanes.map(l=>{const p=byId[l.provider]||{},live=p.live||{},on=!l.done&&!!live.running;
+      const m=modelOf(l.provider,null),el=l.elapsed==null?null:l.elapsed+(l.done?0:now-s.now);
+      const st=l.done?`<span class="ok">✓</span> done in ${fmt(el)}`:on?`<span class="dot on"></span>${esc(live.state||"working")} · ${fmt(el==null?now-live.start:el)}`:'<span class="mute">waiting</span>';
+      const act=on?((live.actions||[]).slice(-1)[0]||""):"";
+      /* the bar compares this lane with how long the same kind of task usually took here: real history, shown only when there is some */
+      const bar=on&&el!=null&&l.expected>0?(()=>{const over=el>l.expected;return `<div class="lv-bar ${over?"over":""}" title="usually about ${fmt(l.expected)}"><i style="width:${Math.min(100,Math.round(el/l.expected*100))}%"></i></div><div class="lv-barnote">${over?"longer than usual":"usually about "+fmt(l.expected)}</div>`})():"";
+      return node("Builder",l.provider,`<div class="who">${esc(nameOf(l.provider))}${m?` <span class="mute">· ${esc(m)}</span>`:""}</div><div class="st">${st}</div><div class="small mute">${esc(l.task||"")}</div>${act?`<div class="act">› ${esc(act)}</div>`:""}${bar}`,on,"lane-"+l.task,!!l.done,true)}).join("")}
+  else builders=callNode("Builder","builder",true);
+  const rows=[];
+  const top=[callNode("Dispatcher","dispatcher",true),callNode("Advisor","advisor",false)].filter(Boolean).join("");
+  if(top)rows.push(`<div class="lv-row">${top}</div>`);
+  if(builders)rows.push(`<div class="lv-row">${builders}</div>`);
+  const rev=callNode("Reviewer","reviewer",true);if(rev)rows.push(`<div class="lv-row">${rev}</div>`);
+  setLiveHTML(root,rows.length?rows.join(""):'<div class="mute small">Nothing has run yet. Start the relay and each AI shows up here as it works.</div>');
+  const sum=$("#lv-sum"),badge=$("#lv-live");
+  if(sum)sum.textContent=!rows.length?"nothing has run yet":(working?working+" working":"all idle")+(finished?" · "+finished+" done":"");
+  if(badge)badge.hidden=!working;
+  const lines=events.slice(-12).reverse().map(e=>`<div class="${esc(e.kind||"")}">${esc(new Date(e.at*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}))} ${e.task?esc(e.task)+" · ":""}${esc(e.message||"")}</div>`);
+  setLiveHTML("#lv-log",lines.join("")||'<div class="mute">No activity recorded yet.</div>');
+  lvWires(root)}
+/* Curved wires between the rows. A wire is lit and carries moving dots only while the box it points into is really working. */
+function lvWires(root){
+  if(!root.querySelectorAll)return;
+  const old=root.querySelector(".lv-wires");if(old)old.remove();
+  const body=document.querySelector("#lv-body");if(body&&body.hidden)return;
+  const rows=[...root.querySelectorAll(".lv-row")];if(rows.length<2)return;
+  const box=root.getBoundingClientRect(),calm=window.matchMedia&&matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const phase=(Date.now()%2400)/1000;
+  let svg="";
+  for(let k=0;k<rows.length-1;k++)for(const a of rows[k].querySelectorAll(".lv-node:not([data-nowire])"))for(const b of rows[k+1].querySelectorAll(".lv-node")){
+    const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
+    const x1=ra.left+ra.width/2-box.left,y1=ra.bottom-box.top,x2=rb.left+rb.width/2-box.left,y2=rb.top-box.top-11,dy=Math.max(14,(y2-y1)/2);
+    const d=`M${x1.toFixed(1)} ${y1.toFixed(1)}C${x1.toFixed(1)} ${(y1+dy).toFixed(1)} ${x2.toFixed(1)} ${(y2-dy).toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    const on=b.dataset.on==="1",done=!on&&b.dataset.done==="1",cls=on?"flow":done?"done":"",col=b.style.getPropertyValue("--c")||"var(--mute)";
+    const glow=on?`style="stroke:${col};filter:drop-shadow(0 0 5px ${col});animation-delay:-${phase.toFixed(2)}s"`:"";
+    svg+=`<path d="${d}" class="${cls}" ${glow}/><polygon points="${(x2-7).toFixed(1)},${y2.toFixed(1)} ${(x2+7).toFixed(1)},${y2.toFixed(1)} ${x2.toFixed(1)},${(y2+11).toFixed(1)}" class="${cls}" ${on?`style="fill:${col};filter:drop-shadow(0 0 4px ${col})"`:""}/>`;
+    if(on&&!calm)for(const t of [0,.4,.8])svg+=`<circle r="5" style="fill:#fff;stroke:${col};stroke-width:2;filter:drop-shadow(0 0 5px ${col})"><animateMotion dur="1.2s" begin="${(-(phase+t)).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>`}
+  if(!svg)return;
+  root.insertAdjacentHTML("afterbegin",`<svg class="lv-wires" aria-hidden="true" focusable="false">${svg}</svg>`)}
+(function(){const b=$("#lv-toggle"),body=$("#lv-body");if(!b||!body)return;
+  const apply=()=>{const hide=localStorage.getItem("lv-hidden")==="1";body.hidden=hide;b.textContent=hide?"Show":"Hide";b.setAttribute("aria-expanded",String(!hide));if(!hide&&window.LV_LAST)renderLive(window.LV_LAST)};
+  b.addEventListener("click",()=>{localStorage.setItem("lv-hidden",localStorage.getItem("lv-hidden")==="1"?"0":"1");apply()});
+  let t=0;addEventListener("resize",()=>{clearTimeout(t);t=setTimeout(()=>{if(window.LV_LAST&&!body.hidden)renderLive(window.LV_LAST)},120)});
+  apply()})();
 function render(s){
   $("#tasksource").textContent=WZ?.project?.script==="relay.sh"?"This project uses its own task board.":"Tasks and reviews are saved on this computer.";
   renderRuntime(s.runtime||{},s.relay||"");
@@ -1042,6 +1145,7 @@ function render(s){
       <div class="mute small">${esc(p.role)}${model?" · "+esc(model):""}</div>
       <div class="small" style="margin-top:3px">${run?esc(l.state)+" · "+fmt(Date.now()/1000-off-l.start):'<span class="mute">idle</span>'}</div>
       ${lastAct?`<div class="act">› ${esc(lastAct)}</div>`:""}${urowsOrNone}${reset}${lim}${fb}</div>`}).join(""));
+  renderLive(s);
   setLiveHTML("#done",s.done.slice().reverse().map(d=>`<li><span class="ok">✓</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="mute">nothing yet</li>');
   setLiveHTML("#broke",s.broke.slice().reverse().map(d=>`<li><span class="bad">✗</span> ${d.ts} ${esc(d.msg)}</li>`).join("")||'<li class="ok">nothing broke this run</li>');
   setLiveHTML("#next",(s.next||[]).map(x=>`<li>→ ${esc(x.label)} <span class="mute">(in about ${fmt(x.inSeconds)})</span></li>`).join("")||'<li class="mute">–</li>');
