@@ -1,0 +1,61 @@
+[
+  {
+    "name": "logs",
+    "chars": 14429,
+    "pages": [
+      {
+        "width": 1568,
+        "height": 488,
+        "bytes": 18058
+      }
+    ],
+    "droppedChars": 0
+  },
+  {
+    "name": "languages",
+    "chars": 86,
+    "pages": [
+      {
+        "width": 458,
+        "height": 18,
+        "bytes": 568
+      }
+    ],
+    "droppedChars": 0
+  },
+  {
+    "model": "claude-sonnet-5-5",
+    "applied": false,
+    "reason": "unsupported_model",
+    "raw_request_bytes": 16905,
+    "transformed_request_bytes": 16905,
+    "droppedChars": 0,
+    "live_model_recall_or_billing_verified": false
+  },
+  {
+    "model": "claude-fable-5",
+    "applied": true,
+    "reason": "applied",
+    "raw_request_bytes": 16902,
+    "transformed_request_bytes": 27700,
+    "droppedChars": 0,
+    "gateEstimate": {
+      "site": "slab",
+      "imageTokens": 986,
+      "textTokens": 7580,
+      "burnImageSide": 0,
+      "burnTextSide": 0,
+      "profitable": true
+    },
+    "live_model_recall_or_billing_verified": false
+  },
+  {
+    "model": "claude-opus-4-5",
+    "applied": false,
+    "reason": "unsupported_model",
+    "raw_request_bytes": 16903,
+    "transformed_request_bytes": 16903,
+    "droppedChars": 0,
+    "live_model_recall_or_billing_verified": false
+  }
+]

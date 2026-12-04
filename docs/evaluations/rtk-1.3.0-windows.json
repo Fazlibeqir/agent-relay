@@ -1,0 +1,63 @@
+{
+  "rtk_version": "rtk 1.3.0",
+  "git_commit": "953f55f58109dba0c06b7cbc3e464bc2a3cc9790",
+  "measurement": "UTF-8/output bytes; no model calls or billed-token measurement",
+  "generic_test_filter_accepted": false,
+  "results": [
+    {
+      "name": "council-tests",
+      "raw_exit": 0,
+      "rtk_exit": 0,
+      "raw_bytes": 126,
+      "rtk_bytes": 121,
+      "reduction_percent": 4.0,
+      "exit_preserved": true
+    },
+    {
+      "name": "verbose-passing-tests",
+      "raw_exit": 0,
+      "rtk_exit": 0,
+      "raw_bytes": 5305,
+      "rtk_bytes": 127,
+      "reduction_percent": 97.6,
+      "exit_preserved": true
+    },
+    {
+      "name": "failing-test",
+      "raw_exit": 1,
+      "rtk_exit": 1,
+      "raw_bytes": 840,
+      "rtk_bytes": 184,
+      "reduction_percent": 78.1,
+      "exit_preserved": true,
+      "failure_details_preserved": false
+    },
+    {
+      "name": "git-log",
+      "raw_exit": 0,
+      "rtk_exit": 0,
+      "raw_bytes": 10121,
+      "rtk_bytes": 3793,
+      "reduction_percent": 62.5,
+      "exit_preserved": true
+    },
+    {
+      "name": "git-status",
+      "raw_exit": 0,
+      "rtk_exit": 0,
+      "raw_bytes": 263,
+      "rtk_bytes": 64,
+      "reduction_percent": 75.7,
+      "exit_preserved": true
+    },
+    {
+      "name": "git-diff",
+      "raw_exit": 0,
+      "rtk_exit": 0,
+      "raw_bytes": 14059,
+      "rtk_bytes": 14034,
+      "reduction_percent": 0.2,
+      "exit_preserved": true
+    }
+  ]
+}
