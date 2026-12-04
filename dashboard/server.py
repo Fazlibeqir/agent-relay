@@ -19,6 +19,7 @@ import harness
 import phases
 import copilot_usage as copilot_quota
 import phone
+import reviewhistory
 import reviewmedia
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
@@ -1189,7 +1190,8 @@ class Handler(BaseHTTPRequestHandler):
                 if mode == "relay-files.sh":
                     if path.endswith(("approve", "changes")):
                         result = appapi.decide_review(Handler.relay, body.get("task", ""), body.get("revision", ""),
-                                                      path.rsplit("/", 1)[1], body.get("note", ""))
+                                                      path.rsplit("/", 1)[1], body.get("note", ""), anyway=bool(body.get("anyway")))
+                        if result.get("ok"): reviewhistory.record(Handler.relay, body.get("task", ""), "approved" if path.endswith("approve") else "rejected", body.get("note", ""), body.get("revision", ""))
                         return reply(result, 200 if result["ok"] else 409)
                     if path.endswith("next"): return reply(appapi.queue_next(Handler.relay, body.get("task", "")))
                     return reply({"ok": False, "error": "nothing to cancel here"}, 400)
@@ -1198,7 +1200,8 @@ class Handler(BaseHTTPRequestHandler):
                     kind = {"approve": "approved", "changes": "fix", "next": "next"}[path.rsplit("/", 1)[1]]
                     if kind != "next":
                         result = appapi.decide_board_review(Handler.relay, body.get("task", ""), body.get("revision", ""),
-                                                           kind, body.get("note", ""))
+                                                           kind, body.get("note", ""), anyway=bool(body.get("anyway")))
+                        if result.get("ok"): reviewhistory.record(Handler.relay, body.get("task", ""), "approved" if kind == "approved" else "rejected", body.get("note", ""), body.get("revision", ""))
                         return reply(result, 200 if result["ok"] else 409)
                     return reply(appapi.owner_request(Handler.relay, kind, body.get("task", ""), body.get("note", "")))
                 return reply({"ok": False, "error": "This project has no relay yet."}, 400)
@@ -1325,19 +1328,16 @@ class Handler(BaseHTTPRequestHandler):
                 query = parse_qs(urlsplit(p).query)
                 try:
                     file = appapi.artifact_file(self.relay, query.get("task", [""])[0], query.get("path", [""])[0])
-                    if file.stat().st_size > 50 * 1024 * 1024:
-                        return reply({"error": "Artifact exceeds the 50 MB preview limit; open it locally."}, 413)
-                    size = file.stat().st_size
-                    try:
-                        start, end, partial = reviewmedia.byte_range(self.headers.get("Range"), size)
-                    except ValueError as exc:
-                        return self._send(416, str(exc), "text/plain", {"Content-Range": f"bytes */{size}"})
-                    with file.open("rb") as stream:
-                        stream.seek(start)
-                        data = stream.read(max(0, end - start + 1))
-                    headers = {"Accept-Ranges": "bytes"}
-                    if partial: headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-                    return self._send(206 if partial else 200, data, mimetypes.guess_type(file.name)[0] or "application/octet-stream", headers)
+                    return reviewmedia.serve(file, self.headers.get("Range"), self._send, reply)
+                except (ValueError, OSError) as exc:
+                    return reply({"error": str(exc)}, 400)
+            if p.startswith("/api/clip?"):
+                # a clip the project's recorder already made (work/review-videos), played from the review page whether or not it is attached to a review
+                from urllib.parse import parse_qs, urlsplit
+                try:
+                    if self.relay is None: raise ValueError("Choose a project first")
+                    file = reviewmedia.recording_file(self.relay, parse_qs(urlsplit(p).query).get("name", [""])[0])
+                    return reviewmedia.serve(file, self.headers.get("Range"), self._send, reply)
                 except (ValueError, OSError) as exc:
                     return reply({"error": str(exc)}, 400)
             if p.startswith("/api/plan/status"): return reply(planner.job_status(p.split("job=")[-1] if "job=" in p else ""))

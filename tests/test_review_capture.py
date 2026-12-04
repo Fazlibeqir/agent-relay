@@ -56,7 +56,7 @@ manifest={'task':os.environ['RELAY_REVIEW_TASK'],'build':os.environ['RELAY_REVIE
         self.assertEqual(reader.pick(self.root), "T01")
         self.assertTrue(fixtures.appapi.list_tasks(self.root)[0]["capturePending"])
         page = fixtures.digest.page(self.root)
-        self.assertIn("AI clip pending", page)
+        self.assertIn("No clip for this build yet", page)
         self.assertNotIn("Record workflow", page)
         self.assertNotIn('type="file"', page)
         self.assertNotIn('data-a="approve"', page)

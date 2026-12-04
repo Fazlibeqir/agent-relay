@@ -1,5 +1,8 @@
 """Store explicitly supplied review clips locally. A clip never approves a task."""
+import json
 import math
+import mimetypes
+import pathlib
 import re
 import time
 import uuid
@@ -9,6 +12,74 @@ import appapi
 MAX_CLIP_BYTES = 45 * 1024 * 1024
 MAX_CAPTURE_SECONDS = 180
 MIME_EXTENSIONS = {"video/webm": ".webm", "video/mp4": ".mp4"}
+MAX_PREVIEW_BYTES = 50 * 1024 * 1024
+RECORDINGS_DIR = "work/review-videos"            # where the project's recorder writes its clips (and a small .json describing each)
+CLIP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.(?:mp4|webm)$")
+SIDECAR_MAX = 64 * 1024
+
+
+def _recordings_root(project):
+    root = (pathlib.Path(project) / RECORDINGS_DIR)
+    return root if root.is_dir() else None
+
+
+def recordings(project, task, limit=6):
+    """Clips the project already recorded for a task, whether or not they are attached to a review: [{name, camera, seconds, commit, scenario}].
+    A clip belongs to a task when the task is named in the clip's own .json (for example "T80/T82"). Only direct children of the recordings folder count."""
+    root = _recordings_root(project)
+    if root is None or not re.fullmatch(r"T\d+[a-z]?", task or ""): return []
+    found = []
+    for meta in sorted(root.glob("*.json")):
+        try:
+            if meta.stat().st_size > SIDECAR_MAX: continue
+            data = json.loads(meta.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError): continue
+        if not isinstance(data, dict): continue
+        names = {t.upper() for t in re.split(r"[/,\s]+", str(data.get("task", ""))) if t}
+        clip = meta.with_suffix(".mp4")
+        if task.upper() not in names or not clip.is_file(): continue
+        seconds = data.get("duration_seconds")
+        found.append({"name": clip.name, "camera": str(data.get("camera") or ""), "scenario": str(data.get("scenario") or clip.stem),
+                      "seconds": float(seconds) if isinstance(seconds, (int, float)) else None, "commit": str(data.get("commit") or "")[:40]})
+    found.sort(key=lambda c: (c["scenario"], 0 if c["camera"] == "chase" else 1, c["camera"]))
+    return found[:limit]
+
+
+def recording_file(project, name):
+    """The clip file for /api/clip, or ValueError. Only a plain file name inside the recordings folder is accepted."""
+    root = _recordings_root(project)
+    if root is None or not CLIP_NAME.match(name or ""): raise ValueError("Choose a recorded clip from the list")
+    file = (root / name).resolve()
+    try: file.relative_to(root.resolve())
+    except ValueError: raise ValueError("Choose a recorded clip from the list")
+    if not file.is_file(): raise ValueError("That clip is not there any more")
+    return file
+
+
+def recordings_signature(project):
+    """Changes when a recorded clip appears, changes or goes: the review page reloads itself on it."""
+    root = _recordings_root(project)
+    if root is None: return []
+    out = []
+    for p in sorted(root.glob("*.mp4")):
+        try: st = p.stat()
+        except OSError: continue
+        out.append((p.name, st.st_mtime_ns, st.st_size))
+    return out
+
+
+def serve(file, range_header, send, error):
+    """Send one file with HTTP byte ranges (so a video can seek). send(status, body, type, headers) and error(payload, status) are the handler's."""
+    size = file.stat().st_size
+    if size > MAX_PREVIEW_BYTES: return error({"error": "This file is over the 50 MB preview limit; open it locally."}, 413)
+    try: start, end, partial = byte_range(range_header, size)
+    except ValueError as exc: return send(416, str(exc), "text/plain", {"Content-Range": f"bytes */{size}"})
+    with file.open("rb") as stream:
+        stream.seek(start)
+        data = stream.read(max(0, end - start + 1))
+    headers = {"Accept-Ranges": "bytes"}
+    if partial: headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return send(206 if partial else 200, data, mimetypes.guess_type(file.name)[0] or "application/octet-stream", headers)
 
 
 def context(project, task):

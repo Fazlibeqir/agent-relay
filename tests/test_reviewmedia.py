@@ -110,7 +110,7 @@ class ReviewMediaTests(unittest.TestCase):
         self.assertIn("No Notion account is needed", page)
         self.assertIn("<video controls", page)
         self.assertIn("&lt;script&gt;", page)
-        self.assertIn("AI clip pending", page)
+        self.assertIn("No clip for this build yet", page)
         self.assertNotIn("Record workflow", page)
         self.assertNotIn('data-a="approve"', page)
         self.assertIn("HUMAN: inspect workflow", page)
@@ -155,7 +155,7 @@ class ReviewMediaTests(unittest.TestCase):
         self.assertFalse(appapi.decide_review(self.root, "T01", original["id"], "approve")["ok"])
         self.assertFalse(appapi.decide_review(self.root, "T01", "", "approve")["ok"])
         page = digest.page(self.root)
-        self.assertIn("AI clip pending", page)
+        self.assertIn("No clip for this build yet", page)
         self.assertIn("Turn 180 degrees while sprinting.", page)
         self.assertIn("The camera swings too fast.", page)
         self.assertIn("Review 1", page)
@@ -170,13 +170,28 @@ class ReviewMediaTests(unittest.TestCase):
         (self.root / ".relay/capture.png").write_bytes(b"updated screenshot")
         self.assertEqual(appapi.artifact_file(self.root, "T01", original_path).read_bytes(), b"original screenshot")
         runtime.add_artifact("T01", ".relay/capture.png", build=updated["build"], revision=updated["id"])
-        self.assertIn("AI clip pending", digest.page(self.root))
+        self.assertIn("No clip for this build yet", digest.page(self.root))
         self.save(data=WEBM + b"updated clip", revision=updated["id"], build=updated["build"])
-        self.assertNotIn("AI clip pending", digest.page(self.root))
+        self.assertNotIn("No clip for this build yet", digest.page(self.root))
         self.assertTrue(appapi.decide_review(self.root, "T01", updated["id"], "approve")["ok"])
         history = runtime.state()["reviews"]["T01"]
         self.assertEqual([r["status"] for r in history], ["changes requested", "approved"])
         self.assertIn(updated["build"], self.task.read_text())
+
+    def test_approving_without_a_clip_tied_to_the_build_works_only_when_the_owner_says_anyway(self):
+        review = self.queue_review("Turn while running.")
+        page = digest.page(self.root)
+        self.assertIn('data-a="approve"', page)                           # the buttons are there even before the AI has attached its clip
+        self.assertIn('data-tied="0"', page)
+        self.assertFalse(appapi.decide_review(self.root, "T01", review["id"], "approve")["ok"])
+        self.assertTrue(appapi.decide_review(self.root, "T01", review["id"], "approve", anyway=True)["ok"])
+        self.assertEqual(appapi.runtime_for(self.root).state()["reviews"]["T01"][-1]["status"], "approved")
+
+    def test_rejecting_a_review_keeps_the_reason_and_reopens_the_task(self):
+        review = self.queue_review("Turn while running.")
+        self.assertTrue(appapi.decide_review(self.root, "T01", review["id"], "changes", "The turn looks stiff.")["ok"])
+        self.assertEqual(appapi.runtime_for(self.root).state()["reviews"]["T01"][-1]["feedback"], "The turn looks stiff.")
+        self.assertIn("[ ]", self.task.read_text())                       # the reason became an open check for the builder
 
     def test_phone_finds_numbered_review_without_legacy_queue(self):
         review = self.queue_review("Turn while running.")
