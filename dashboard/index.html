@@ -192,6 +192,8 @@ function setLiveHTML(target,html){
   const node=typeof target==="string"?document.querySelector(target):target;
   if(!node||liveMarkup.get(node)===html)return false;
   const key=element=>element.id||element.dataset.keepKey||element.dataset.note||"";
+  const focusKey=element=>key(element)||(element.dataset.act?[element.closest("[data-t]")?.dataset.t,element.dataset.act,element.dataset.kind||""].join(":"):"");
+  const active=node.contains(document.activeElement)?focusKey(document.activeElement):"";
   const details=[...node.querySelectorAll("details")].map((element,index)=>({key:key(element)||String(index),open:element.open}));
   const fields=[...node.querySelectorAll("input,textarea,select")].filter(key).map(element=>({
     key:key(element),value:element.value,checked:element.checked,
@@ -211,6 +213,10 @@ function setLiveHTML(target,html){
       if(element.type==="checkbox"||element.type==="radio")element.checked=saved.checked;
       if(saved.focused){element.focus({preventScroll:true});if(saved.start!=null&&element.setSelectionRange)element.setSelectionRange(saved.start,saved.end)}
     });
+    if(active){
+      const replacement=[...node.querySelectorAll("[id],[data-note],[data-keep-key],[data-act]")].find(element=>focusKey(element)===active);
+      if(replacement&&document.activeElement!==replacement)replacement.focus({preventScroll:true});
+    }
     [...node.querySelectorAll("pre,textarea,.act,[data-keep-scroll]")].forEach((element,index)=>{
       const saved=scrolls.find(item=>item.key===(key(element)||String(index)));
       if(saved){element.scrollTop=saved.top;element.scrollLeft=saved.left}
@@ -686,10 +692,10 @@ async function taskTable(sel,onchange,opts){
     if(c==="new")return`<button data-act="next">Build next</button>${cancel}`;
     return`<button data-act="changes">Reopen…</button>${cancel}`};
   const tags=k=>(k.queuedNext?' <span class="badge todo">next</span>':"")+(k.fixRequested?' <span class="badge owner">fix requested</span>':"");
-  $(sel).innerHTML=t.length?`<div style="overflow-x:auto"><table class="tt"><tr class="h"><td>Task</td><td>Status</td>${acts?"<td></td>":""}${opts.hideAI?"":"<td>AI</td><td>Model</td><td>Reasoning</td>"}</tr>`+t.map(k=>{const c=catOf(k,cur);return`<tr data-t="${k.id}"><td style="max-width:280px"><b>${esc(k.id)}</b> <span class="small">${esc(k.title.replace(/^T\d+[a-z]?\s*[-—]\s*/,""))}</span>${workLine(k.id)}</td>
-    <td style="white-space:nowrap"><span class="badge ${c==="building"||c==="progress"||c==="new"?"todo":c==="review"?"owner":"done"}">${lab[c]}</span>${tags(k)}<div class="row small mute" style="width:110px;margin-top:3px"><span>${k.completion}%</span><span>${k.gatesDone}/${k.gates}</span></div><div style="width:110px">${bar(k.completion,"task")}</div></td>
+  setLiveHTML(sel,t.length?`<div style="overflow-x:auto"><table class="tt"><tr class="h"><td>Task</td><td>Status</td>${acts?"<td></td>":""}${opts.hideAI?"":"<td>AI</td><td>Model</td><td>Reasoning</td>"}</tr>`+t.map(k=>{const c=catOf(k,cur);return`<tr data-t="${k.id}"><td style="max-width:280px"><b>${esc(k.id)}</b> <span class="small">${esc(k.title.replace(/^T\d+[a-z]?\s*[-—]\s*/,""))}</span>${workLine(k.id)}</td>
+    <td style="white-space:nowrap"><span class="badge ${c==="building"||c==="progress"||c==="new"?"todo":c==="review"?"owner":"done"}">${lab[c]}</span>${tags(k)}<div class="row small mute" style="width:110px;margin-top:3px"><span>${taskProgressText(k)}</span><span>${k.progressSource==="gates"?k.gatesDone+"/"+k.gates:""}</span></div><div style="width:110px">${Number.isFinite(k.completion)?bar(k.completion,"task"):""}</div>${k.progressWarning?`<span class="small warnc">${esc(k.progressWarning)}</span>`:""}</td>
     ${acts?`<td style="white-space:nowrap">${actions(k)}</td>`:""}
-    ${opts.hideAI?"":`<td><select aria-label="AI for ${esc(k.id)}" data-f="p">${[...new Set(["",...u,k.rec.provider])].map(x=>`<option value="${esc(x)}" ${x===k.rec.provider?"selected":""}>${esc(x||"(follow the setting)")}</option>`).join("")}</select></td><td><select aria-label="Model for ${esc(k.id)}" data-f="m"></select></td><td><select aria-label="Reasoning for ${esc(k.id)}" data-f="e"></select></td>`}</tr>`}).join("")+"</table></div>":'<div class="mute">No tasks match.</div>';
+    ${opts.hideAI?"":`<td><select aria-label="AI for ${esc(k.id)}" data-f="p">${[...new Set(["",...u,k.rec.provider])].map(x=>`<option value="${esc(x)}" ${x===k.rec.provider?"selected":""}>${esc(x||"(follow the setting)")}</option>`).join("")}</select></td><td><select aria-label="Model for ${esc(k.id)}" data-f="m"></select></td><td><select aria-label="Reasoning for ${esc(k.id)}" data-f="e"></select></td>`}</tr>`}).join("")+"</table></div>":'<div class="mute">No tasks match.</div>');
   const refresh=()=>{if(opts.filter&&$("#tab-tasks")&&!$("#tab-tasks").hidden)drawTasksTab();else taskTable(sel,onchange,opts)};
   document.querySelectorAll(sel+" tr[data-t]").forEach(tr=>{const k=all.find(x=>x.id===tr.dataset.t);
     const fill=(keepM,keepE)=>{const prov=tr.querySelector("[data-f=p]").value,ms=tr.querySelector("[data-f=m]"),es=tr.querySelector("[data-f=e]"),c=(CAT||{})[prov];
@@ -791,15 +797,17 @@ function dashInit(){tick();showTab(TAB)}
 function recText(r){return r&&r.provider?(r.provider+(r.model?" "+r.model.replace(/^opencode\//,""):"")+(r.effort?" · "+r.effort:"")):"follows the setting"}
 function renderNextTasks(s){const q=s.queue;if(!q)return;
   const own=WZ&&WZ.project&&WZ.project.script==="relay.sh"?'<div class="mute small" style="margin-top:6px">This project picks its tasks from its own board, so the real order can differ from this list (it is by task number).</div>':"";
-  setLiveHTML("#nexttasks",(q.next.length?q.next.map(k=>`<div class="tool" style="padding:7px 0"><span style="min-width:46px"><b>${esc(k.id)}</b></span><span style="flex:1;min-width:160px">${esc(k.title)}${k.current?' <span class="tag" style="background:var(--btn-pri)">building now</span>':""}</span><span class="mute small" style="min-width:130px">${esc(recText(k.rec))}</span><span style="width:64px">${bar(k.completion,"task")}</span></div>`).join(""):'<div class="mute">'+(q.waitingCount?"Nothing queued. "+q.waitingCount+(q.waitingCount===1?" task is":" tasks are")+" waiting for your review.":"Nothing left to do.")+'</div>')+
+  setLiveHTML("#nexttasks",(q.next.length?q.next.map(k=>`<div class="tool" style="padding:7px 0"><span style="min-width:46px"><b>${esc(k.id)}</b></span><span style="flex:1;min-width:160px">${esc(k.title)}${k.current?' <span class="tag" style="background:var(--btn-pri)">building now</span>':""}</span><span class="mute small" style="min-width:130px">${esc(recText(k.rec))}</span><span style="width:64px">${Number.isFinite(k.completion)?bar(k.completion,"task")+`<span class="small mute">${taskProgressText(k)}</span>`:"<span class=\"small mute\">Not reported</span>"}</span></div>`).join(""):'<div class="mute">'+(q.waitingCount?"Nothing queued. "+q.waitingCount+(q.waitingCount===1?" task is":" tasks are")+" waiting for your review.":"Nothing left to do.")+'</div>')+
     `<div class="row small mute" style="margin-top:10px"><span>${q.doneCount} done · ${q.todoCount} to do · ${q.waitingCount} waiting for you</span><a href="#" id="seeall">See all ${q.total} tasks →</a></div>`+own);
   const nc=$("#needcount");if(nc){nc.textContent=q.waitingCount;$("#needlabel").textContent=q.waitingCount===1?"task waiting for your review":"tasks waiting for your review";const nt=$("#needtasks");if(nt)nt.onclick=e=>{e.preventDefault();TT.filter="review";TT.page=1;TT.touched=true;showTab("tasks")}}
   const sa=$("#seeall");if(sa)sa.onclick=e=>{e.preventDefault();TT.filter="all";TT.q="";TT.page=1;TT.touched=true;showTab("tasks")};
   const tb=document.querySelector('[data-tab=tasks]');if(tb)tb.textContent="Tasks"+(q.waitingCount?" ("+q.waitingCount+" to review)":"")}
 const CATS=[["review","Needs your review"],["progress","In progress"],["new","Not started"],["done","Done"],["todo","To do (all)"],["all","All"]];
-function catOf(k,cur){if(k.state==="done")return"done";if(k.approved&&k.state==="owner")return"approved";if(k.state==="owner")return"review";if(k.id===cur)return"building";return k.completion>0?"progress":"new"}
+function catOf(k,cur){if(k.state==="done"&&k.completion===100)return"done";if(k.approved&&k.state==="owner")return k.completion===100?"approved":"progress";if(k.state==="owner")return"review";if(k.id===cur)return"building";return k.completion>0||/Status:\s*In progress/i.test(k.status||"")?"progress":"new"}
+function taskProgressText(task){return Number.isFinite(task.completion)?task.completion+"%":"Not reported"}
 async function drawTasksTab(revealTask){
   const res=await get("/api/tasks"),cur=(WZ&&WZ.project&&WZ.project.running)?res.current:"",counts={review:0,progress:0,new:0,done:0,building:0,approved:0};res.tasks.forEach(k=>counts[catOf(k,cur)]++);
+  TT.data=res;
   if(!TT.touched)TT.filter=counts.review?"review":"all";
   if(revealTask){
     const index=res.tasks.findIndex(k=>k.id===revealTask);
@@ -817,7 +825,7 @@ async function drawTasksTab(revealTask){
   $("#tab-tasks").innerHTML=`<div class="row2" style="margin-bottom:12px">
     ${pendingPlan?'<button id="tasks-plan">Plan with AI</button>':""}
     </div>`+addTask+`<div class="card">
-    <div class="row2" style="margin-bottom:10px">${chip("review","Needs your review",counts.review)}${chip("progress","In progress",counts.progress+counts.building)}${chip("new","Not started",counts.new)}${chip("done","Done",counts.done)}${chip("all","All",res.tasks.length)}</div>
+    <div class="row2" id="task-filters" style="margin-bottom:10px">${chip("review","Needs your review",counts.review)}${chip("progress","In progress",counts.progress+counts.building)}${chip("new","Not started",counts.new)}${chip("done","Done",counts.done)}${chip("all","All",res.tasks.length)}</div>
     <div class="row2" style="margin-bottom:10px"><input id="tt_q" aria-label="Search tasks" size="28" placeholder="Search tasks"><label class="small"><input type="checkbox" id="show-task-ai" ${TT.showAI?"checked":""}> Show AI assignments</label></div>
     ${res.mode==="board"?'<p class="mute small">Final signoff is made on this project’s task board.</p>':""}
     <div id="tasks-status" role="status" class="small"></div>
@@ -839,21 +847,21 @@ async function drawTasksTab(revealTask){
       filter.classList.toggle("on",active);
       filter.setAttribute("aria-pressed",active);
     });
-    drawTable(res);
+    drawTable(TT.data);
   });
   $("#tt_q").value=TT.q;
-  $("#tt_q").oninput=e=>{TT.q=e.target.value;TT.page=1;drawTable(res)};
-  $("#show-task-ai").onchange=event=>{TT.showAI=event.target.checked;drawTable(res)};
-  $("#tt_page_size").onchange=event=>{TT.pageSize=Number(event.target.value);TT.page=1;drawTable(res)};
-  $("#tt_page").onchange=event=>{TT.page=Number(event.target.value);drawTable(res)};
-  $("#tt_prev").onclick=()=>{TT.page--;drawTable(res)};
-  $("#tt_next").onclick=()=>{TT.page++;drawTable(res)};
+  $("#tt_q").oninput=e=>{TT.q=e.target.value;TT.page=1;drawTable(TT.data)};
+  $("#show-task-ai").onchange=event=>{TT.showAI=event.target.checked;drawTable(TT.data)};
+  $("#tt_page_size").onchange=event=>{TT.pageSize=Number(event.target.value);TT.page=1;drawTable(TT.data)};
+  $("#tt_page").onchange=event=>{TT.page=Number(event.target.value);drawTable(TT.data)};
+  $("#tt_prev").onclick=()=>{TT.page--;drawTable(TT.data)};
+  $("#tt_next").onclick=()=>{TT.page++;drawTable(TT.data)};
   if($("#tasks-plan"))$("#tasks-plan").onclick=showWorkspacePlanner;
   if($("#task-create")){
     $("#task-create").onsubmit=event=>saveLocalTask(event,res.project);
     if(TT.openTask){$("#task-title").focus();TT.openTask=false}
   }
-  drawTable(res)}
+  drawTable(TT.data)}
 async function saveLocalTask(event,project){
   event.preventDefault();
   const button=event.currentTarget.querySelector("button[type=submit]"),status=$("#task-create-status");
@@ -867,6 +875,22 @@ async function saveLocalTask(event,project){
     $("#new-task").querySelector("summary").focus();
   }catch{status.textContent="Relay could not save the task. Try again."}
   finally{button.disabled=false}
+}
+async function refreshTaskProgress(){
+  if(TAB!=="tasks"||!$("#tasktable"))return;
+  const project=WZ?.project?.path,res=await get("/api/tasks");
+  if(TAB!=="tasks"||project!==WZ?.project?.path||res.project!==project)return;
+  if($("#tasktable").contains(document.activeElement)&&document.activeElement.matches("input,select,textarea,[contenteditable]"))return;
+  if(JSON.stringify(res)===JSON.stringify(TT.data))return;
+  preserveView(()=>{
+    TT.data=res;
+    const counts={review:0,progress:0,new:0,done:0,building:0,approved:0};
+    const current=WZ.project.running?res.current:"";
+    res.tasks.forEach(task=>counts[catOf(task,current)]++);
+    const values={review:counts.review,progress:counts.progress+counts.building,new:counts.new,done:counts.done+counts.approved,all:res.tasks.length};
+    $("#task-filters").querySelectorAll("button[data-f]").forEach(button=>{button.querySelector("b").textContent=values[button.dataset.f]});
+    drawTable(res);
+  });
 }
 function drawTable(data){
   return taskTable("#tasktable",null,{hideAI:!TT.showAI,filter:TT.filter,q:TT.q.trim(),page:TT.page,pageSize:TT.pageSize,data,
@@ -1018,6 +1042,7 @@ async function tick(){
     const [st,wizard]=await Promise.all([get("/api/state"),get("/api/wizard")]);
     if(MODE!=="dash"||WZ?.project?.path!==project||wizard.project.path!==project)return;
     preserveView(()=>{WZ=wizard;render(st);renderNextTasks(st);headerButtons()});
+    await refreshTaskProgress();
   }catch(e){$("#status").textContent="NO DATA";$("#status").className="pill stop"}
   finally{tickBusy=false}
 }

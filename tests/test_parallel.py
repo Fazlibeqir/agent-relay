@@ -66,6 +66,15 @@ class ParallelPlanning(unittest.TestCase):
         self.task("T03")
         self.assertEqual(len(parallel.candidates(self.repo)), 2)
 
+    def test_repeated_parallel_failures_remain_available_for_serial_repair(self):
+        self.task("T01")
+        self.task("T02")
+        directory = self.repo / ".relay/lane-fails"
+        directory.mkdir(parents=True)
+        (directory / "T01").write_text("2\n")
+        self.assertEqual(self.ids(), ["T02"])
+        self.assertEqual(parallel.pick.pick(self.repo), "T01")
+
     def test_the_prompt_lists_candidates_and_allowed_builders(self):
         self.task("T01")
         self.task("T02", OPEN, "Depends on T01.")

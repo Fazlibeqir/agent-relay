@@ -51,6 +51,9 @@ def items(project):
     notes, order = _queue_notes(project)
     ids = list(order) + [i for i, t in tasks.items() if t["state"] == "owner" and i not in order]
     mode = appapi.relay_script(project)
+    if mode == "relay-files.sh":
+        human_blocked = appapi.task_reader().parked(pathlib.Path(project))
+        ids = [ident for ident in ids if tasks.get(ident, {}).get("state") == "owner" or ident in human_blocked]
     reqs = appapi.owner_requests(project) if mode == "relay.sh" else []
     out = []
     runtime = appapi.runtime_for(project)
@@ -74,7 +77,7 @@ def items(project):
             shown = shown if active else []
             to_try = active["toTry"] if active else ""
             summary = ""
-        out.append({"id": tid, "title": title, "completion": t["completion"], "gates": t["gates"], "gatesDone": t["gatesDone"], "state": t["state"], "summary": summary, "toTry": to_try,
+        out.append({"id": tid, "title": title, "completion": t["completion"], "progressSource": t.get("progressSource", "gates"), "gates": t["gates"], "gatesDone": t["gatesDone"], "state": t["state"], "summary": summary, "toTry": to_try,
                     "openGates": gates, "commits": _commits(project, tid), "artifacts": shown,
                     "review": active, "history": [dict(r, artifacts=[a for a in files if a.get("reviewId") == r["id"]])
                                                   for r in history if r != active],
@@ -159,13 +162,19 @@ def page(project):
         if play and not review and mode == "relay-files.sh":
             actions = '<button data-refresh-review="%s">Request a fresh review</button>' % esc(k["id"])
         try_ = ('<div class="try"><div class="h">What to try</div>%s</div>' % _points(k["toTry"], esc)) if k["toTry"] else ""
+        percent = k["completion"]
+        if percent is None:
+            progress = '<p class="s m">Progress not reported. Acceptance records need updating.</p>'
+        else:
+            checks = f" · {k['gatesDone']} of {k['gates']} checks ticked" if k.get("progressSource") == "gates" else " · recorded by the project"
+            progress = f'<div class="bar"><i style="width:{percent:g}%"></i></div><div class="s m">{percent:g}% done{checks}</div>'
         cards.append(
             '<div class="card" id="c-%(id)s"%(attrs)s><div class="top"><div><span class="id">%(id)s</span> <span class="t">%(title)s</span></div>%(badge)s</div>'
-            '%(build)s%(play)s<div class="bar"><i style="width:%(pct)d%%"></i></div><div class="s m">%(pct)d%% done · %(gd)d of %(g)d checks ticked</div>%(try_)s%(summ)s'
+            '%(build)s%(play)s%(progress)s%(try_)s%(summ)s'
             '<div class="h" style="margin-top:10px">What to check</div><ul>%(gates)s</ul>%(recording)s<details><summary>Latest work on it</summary>%(commits)s</details><details><summary>Files to review</summary>%(attachments)s</details>'
             '%(actions)s%(history)s</div>'
             % {"id": esc(k["id"]), "title": title, "badge": badge, "attrs": attributes, "build": build, "play": play,
-               "pct": k["completion"], "gd": k["gatesDone"], "g": k["gates"], "try_": try_, "summ": summ, "gates": gates,
+               "progress": progress, "try_": try_, "summ": summ, "gates": gates,
                "commits": commits, "attachments": attachments, "recording": recording, "actions": actions, "history": history})
     waiting = sum(bool(k["review"]) or (mode == "relay.sh" and not k["history"] and not k["approved"]) for k in its)
     idle = "".join("<li>%s</li>" % esc(x) for x in _idle(project))

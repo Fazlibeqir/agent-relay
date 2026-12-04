@@ -174,6 +174,8 @@ REVIEW_ROLE_DEFAULT="You are the reviewer. Do not write application code."
 BUILD_PROMPT="$BUILD_ROLE_DEFAULT
 Continue any existing work on the current task; do not discard edits left by an earlier attempt.
 Read $TASK_FILE (the task and its gates) and, if it exists, $REVIEW_FILE. Fix every issue in $REVIEW_FILE first; otherwise work on the open AUTO gates.
+Keep the task's status, acceptance gates and human-review markers in place when adding implementation notes. A report must not replace the task definition.
+If the task has no measurable acceptance checks, add concrete AUTO checks based on its requirements before implementing them. Never invent a passed check.
 For each open AUTO gate, add or extend automated tests so that the command named in the gate proves it, and make sure the project's single test command
 ($TEST_CMD) runs them. Run that command yourself before you finish and fix every failure.
 COMMITTING: do NOT run git add or git commit. When your work and its tests are done, write the file $COMMIT_FILE in the repo root:
@@ -301,15 +303,17 @@ Update the task file $task_path directly:
   1. Tick '- [x]' only the AUTO gates whose named check passed in this run's evidence; untick AUTO gates whose check failed or is missing.
      NEVER tick a gate whose text starts with HUMAN.
   2. Rewrite its 'Status:' line as: 'Status: In progress | Completion: P% (a/N gates)' (P = ticked gates / all gates, rounded). When only HUMAN gates are open
-     use 'Status: Waiting for you | Completion: P% (a/N gates)'. Never write 'Done': only the person finishes a task.
+     use 'Status: Waiting for you | Completion: P% (a/N gates)'. Done requires every gate to pass; never tick HUMAN gates for the person. Relay recalculates the percentage after the review.
   3. Append to the end of the file, under a '## Review log' heading (create it if missing): 'Relay review <date> — commit <hash> — tests PASS/FAIL — gates a/N — <one sentence>'. Start that sentence with 'Built by <who>.' (the 'Built by' line above: the AI and its model).
 Then decide:
   - Open AUTO gates remain: overwrite $REVIEW_FILE with a numbered list of concrete, verifiable issues (what to fix, or the next piece of the open gate).
     Its first line is 'failed reviews: N'. Increment N ONLY for a FAILED round (tests red, no commit, a house rule broken, an earlier issue not fixed,
     or a commit that changed nothing the gates need). A green, committed round with real progress keeps N unchanged.
-  - BLOCKED: if the implementer's message starts with 'BLOCKED:' and you agree no open AUTO gate can be advanced by code or tests that run here, or if N reaches 3,
+  - NEEDS A PERSON: only if a concrete owner decision, permission, missing hardware or human review prevents every remaining AUTO gate from advancing,
     append '<task id> — <name> — NEEDS OWNER: <reason>' to $QUEUE_FILE and delete $TASK_FILE and $REVIEW_FILE.
-  - Round limit: if this is review number $MAX_TASK_ROUNDS or more for this task and AUTO gates are still open, do the same with the reason 'still open after <n> rounds: <what is left>'.
+    Name the exact action needed from the person. A failed test, missing implementation commit or number of attempts alone is not a human decision.
+  - Automatic work remains, including after $MAX_TASK_ROUNDS rounds or N=3: keep $TASK_FILE and concrete repair steps in $REVIEW_FILE so the next builder continues it.
+    Do not park automatic failures in the human queue. The runtime's call, time, failure and provider-usage budgets still bound retries; do not bypass them.
   - All AUTO gates pass and only HUMAN gates remain: append '<task id> — <name> — <exactly what the person should try and what to judge>' to $QUEUE_FILE and delete $TASK_FILE and $REVIEW_FILE.
   - For a visual HUMAN gate, capture a fresh screenshot or clip from the tested build if the project's tooling supports it. Keep the capture under .relay/captures and attach it with:
     python relay-runtime.py --build $(git rev-parse HEAD) artifact <task-id> <repository-relative-file> <short-note>

@@ -100,16 +100,15 @@ par_lane_build() {  # par_lane_build <id> <provider> <dir> <main log>: runs in a
   exit "$rc"
 }
 
-par_failed() {  # par_failed <id> <why>: count a failed attempt; the second one parks the task for the person so the rounds can go on
+par_failed() {  # after two failed parallel merges, let the serial builder repair the task
   local id=$1 why=$2 f n title
   mkdir -p .relay/lane-fails; f=".relay/lane-fails/$id"
   n=$(( $(cat "$f" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$f"
   log "round $round — $id did not make it in parallel mode (attempt $n of 2): $why"
   if [ "$n" -ge 2 ]; then
     title=$(head -n 1 "tasks/$id.md" 2>/dev/null | sed 's/^# *//' | tr -d '\r')
-    printf '%s — NEEDS OWNER: parallel build failed twice (%s)\n' "${title:-$id}" "$why" >> "$QUEUE_FILE"
-    rm -f "$f"
-    commit_state "parked $id"
+    printf '%s — AUTO RETRY: serial repair after parallel build failed twice (%s)\n' "${title:-$id}" "$why" >> "$QUEUE_FILE"
+    commit_state "serial retry $id"
   fi
 }
 

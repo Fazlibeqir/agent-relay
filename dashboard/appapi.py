@@ -1,6 +1,6 @@
 """Actions behind the app's buttons: check this computer, install tools, create a project, put the relay into it, start and stop it.
 Everything here is local and only reachable from this computer (server.py checks the caller). Standard library only; OS differences live in osops.py."""
-import json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, threading, time
+import functools, importlib.util, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
 import osops
 
@@ -936,25 +936,31 @@ def parse_rec(raw):
     return {"provider": prov, "model": model, "effort": (eff.group(1).lower() if eff else ""), "raw": raw}
 
 
+@functools.lru_cache(maxsize=1)
+def task_reader():
+    spec = importlib.util.spec_from_file_location("relay_task_progress", TEMPLATE / "relay-pick.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def list_tasks(project):
     out = []
     d = pathlib.Path(project) / "tasks"
     if not d.is_dir(): return out
     def key(p):
         m = re.match(r"T(\d+)([a-z]?)", p.stem); return (int(m.group(1)), m.group(2)) if m else (10 ** 9, p.stem)
+    reader = task_reader()
+    reported = relay_script(project) == "relay.sh"
     for f in sorted(d.glob("T*.md"), key=key):
-        lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        text = f.read_text(encoding="utf-8-sig", errors="replace")
+        lines = text.splitlines()
         title = lines[0].lstrip("# ").strip() if lines else f.stem
-        status = next((l for l in lines[:6] if l.startswith("Status:")), "")
         rec = next((parse_rec(m.group(1)) for l in lines[:14] for m in [REC_LINE.match(l)] if m), None)
-        gates = [GATE_LINE.match(l) for l in lines]; gates = [g for g in gates if g]
-        human = [g for g in gates if HUMAN_GATE.match(g.group(2).strip())]; auto = [g for g in gates if g not in human]
-        done_n = sum(1 for g in gates if g.group(1) != " ")
-        open_auto = sum(1 for g in auto if g.group(1) == " "); open_human = sum(1 for g in human if g.group(1) == " ")
-        state = "done" if (gates and not open_auto and not open_human) or re.match(r"(?i)^status:\s*done\b", status) else ("owner" if gates and not open_auto else "todo")
+        progress = reader.task_progress(text, reported=reported)
+        gates = [match for line in lines if (match := GATE_LINE.match(line))]
         fix_open = any(g.group(1) == " " and "Fix what the owner asked" in g.group(2) for g in gates)
-        out.append({"id": f.stem, "title": title, "status": status, "fixRequested": fix_open, "rec": rec or {"provider": "", "model": "", "effort": "", "raw": ""},
-                    "state": state, "gates": len(gates), "gatesDone": done_n, "completion": round(100 * done_n / len(gates)) if gates else 0})
+        out.append({"id": f.stem, "title": title, "fixRequested": fix_open, "rec": rec or {"provider": "", "model": "", "effort": "", "raw": ""}, **progress})
     return out
 
 
@@ -1018,7 +1024,9 @@ def next_tasks(project, n=5):
         pass
     parked = set()
     q = p / "PLAYTEST_QUEUE.md"
-    if q.exists():
+    if relay_script(p) == "relay-files.sh":
+        parked = task_reader().parked(p)
+    elif q.exists():
         for line in q.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"^(T\d+[a-z]?)\b", line)
             if m: parked.add(m.group(1))
@@ -1028,7 +1036,7 @@ def next_tasks(project, n=5):
     for t in todo[:n]:
         out.append({"id": t["id"], "title": re.sub(r"^T\d+[a-z]?\s*[-\u2014]\s*", "", t["title"]), "completion": t["completion"], "rec": t["rec"], "current": t["id"] == current})
     return {"next": out, "current": current, "todoCount": len(todo), "total": len(tasks), "doneCount": sum(1 for t in tasks if t["state"] == "done"),
-            "waitingCount": sum(1 for t in tasks if (t["state"] == "owner" or t["id"] in parked) and not t.get("approved"))}      # a task you approved no longer waits, even while the relay still lists it
+            "waitingCount": sum(1 for t in tasks if t["state"] != "done" and (t["state"] == "owner" or t["id"] in parked) and not t.get("approved"))}
 
 
 # ---------------------------------------------------------------- the person's actions on a task (task-file projects only)
@@ -1081,6 +1089,7 @@ def _task_file(project, task_id):
 
 def _status_line(gates_done, gates_all, open_auto, open_human, words=None):
     pct = round(100 * gates_done / gates_all) if gates_all else 0
+    if open_auto or open_human: pct = min(99, pct)
     if words: label = words
     elif gates_all and not open_auto and not open_human: label = "Done"
     elif not open_auto: label = "Waiting for you"
@@ -1089,13 +1098,12 @@ def _status_line(gates_done, gates_all, open_auto, open_human, words=None):
 
 
 def _rewrite_status(lines):
-    gates = [GATE_LINE.match(l) for l in lines]; gates = [g for g in gates if g]
-    human = [g for g in gates if HUMAN_GATE.match(g.group(2).strip())]
-    open_auto = sum(1 for g in gates if g not in human and g.group(1) == " "); open_human = sum(1 for g in human if g.group(1) == " ")
-    done_n = sum(1 for g in gates if g.group(1) != " ")
-    new = _status_line(done_n, len(gates), open_auto, open_human)
-    for i, l in enumerate(lines[:8]):
-        if l.startswith("Status:"): lines[i] = new; return
+    progress = task_reader().task_progress("\n".join(lines))
+    new = _status_line(progress["gatesDone"], progress["gates"], progress["open_auto"], progress["open_human"])
+    for i, line in enumerate(lines):
+        if line.replace("**", "").strip() == progress["status"] and progress["status"]:
+            lines[i] = new
+            return
     lines.insert(1, new)
 
 

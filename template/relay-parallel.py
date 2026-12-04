@@ -43,6 +43,11 @@ def candidates(repo):
     out = []
     for t in tasks:
         if t["state"] != "todo" or t["id"] in parked: continue
+        try:
+            failures = int((repo / ".relay/lane-fails" / t["id"]).read_text().strip())
+        except (OSError, ValueError):
+            failures = 0
+        if failures >= 2: continue
         blockers = [d for d in depends_on(t) if state.get(d) == "todo"]
         if blockers: continue
         out.append({"id": t["id"], "title": t["title"], "rec": t["rec"], "depends": depends_on(t), "openGates": t["open_auto"]})
