@@ -6,6 +6,10 @@ Choose **Create project**, give it a name, then select **Add a task** and descri
 
 Open **Review work** to see what to try, watch any attached clips, and approve the result or ask for changes. Use **Open a project folder** to return to a project Relay already knows. Model choices and other setup options stay under **Advanced setup** or **AIs & settings**.
 
+Use **Open another project** in the navigation bar, or **File → Open another project…**, to keep several projects open in separate desktop windows. Each window names its project and has its own Start/Stop controls. Opening or selecting a project does not start its worker; click **Start relay** in the project you want to build. An existing worker keeps its state when another project opens.
+
+Automatic refresh preserves your page position, expanded file lists, typed permission notes, focus and scroll position inside plan documents. Changed data can update while you read.
+
 When the app includes newer Relay scripts, an existing standard project's dashboard shows **Update Relay**. Stop Relay for that project, then click the button. The app checks which scripts it originally installed and saves the update as a local commit. Customized scripts and tasks stay in place. Projects with a custom runner, such as the Project X Notion integration, are updated from their own project.
 
 ### Compare a saved task handoff

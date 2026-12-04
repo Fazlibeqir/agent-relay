@@ -7,7 +7,7 @@ import os, pathlib, subprocess, sys, threading, webbrowser
 import about
 
 SPEC = [
-    ("File", [("Switch project…", "switch"), ("Open data folder", "data"), None, ("Quit Agent Relay", "quit")]),
+    ("File", [("Open another project…", "open-project"), ("Switch project…", "switch"), ("Open data folder", "data"), None, ("Quit Agent Relay", "quit")]),
     ("View", [("Overview", "tab:overview"), ("Plan", "tab:plan"), ("Tasks", "tab:tasks"), ("AIs & settings", "tab:setup"), None,
               ("Reload", "reload"), ("Full screen", "fullscreen")]),
     ("Help", [("Agent Relay on GitHub", "github"), ("Release notes", "releases"), None, ("About Agent Relay", "about")]),
@@ -18,6 +18,7 @@ TABS = {"overview", "plan", "tasks", "setup"}
 def page_script(key):
     """The JavaScript a menu entry runs in the page, or None for an entry the window handles itself."""
     if key == "switch": return "document.getElementById('btnnew').click()"
+    if key == "open-project": return "document.getElementById('btnopenproject').click()"
     if key == "about": return "showAbout()"
     if key == "reload": return "location.reload()"
     if key.startswith("tab:") and key[4:] in TABS: return "document.querySelector('.tab[data-tab=\"%s\"]').click()" % key[4:]
@@ -35,7 +36,7 @@ def handlers(window, appdata):
     """Entry key -> what to do. Each runs on its own thread (pywebview calls menu actions that way), so a slow one never freezes the window."""
     do = {"data": lambda: open_folder(appdata), "quit": window.destroy, "fullscreen": window.toggle_fullscreen,
           "github": lambda: webbrowser.open(about.REPO_URL), "releases": lambda: webbrowser.open(about.RELEASES_URL)}
-    for key in ("switch", "about", "reload") + tuple("tab:" + t for t in TABS):
+    for key in ("open-project", "switch", "about", "reload") + tuple("tab:" + t for t in TABS):
         do[key] = (lambda k: lambda: window.evaluate_js(page_script(k)))(key)
     return do
 

@@ -31,7 +31,9 @@ def run(url, splash, dialogs, handler):
     def activate(application):
         nonlocal opened
         try:
-            window = Gtk.ApplicationWindow(application=application, title="Agent Relay")
+            title = lambda project: "Agent Relay" + (" — " + project.name if project else "")
+            window = Gtk.ApplicationWindow(application=application, title=title(handler.relay))
+            handler.on_project_changed = lambda project: GLib.idle_add(window.set_title, title(project))
             window.set_default_size(1240, 880)
             view = WebKit.WebView()
             window.set_child(view)

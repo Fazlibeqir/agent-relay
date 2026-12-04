@@ -4,7 +4,7 @@ with a splash screen while it loads. Linux source launches use GTK and WebKitGTK
   python agent_relay_app.py [--relay <folder>] [--port 8765] [--open]
   AGENT_RELAY_NO_WINDOW=1 runs the engine only (used by the build checks)
 """
-import os, socket, sys, pathlib, threading, time
+import os, socket, subprocess, sys, pathlib, threading, time
 
 if sys.stdout is None: sys.stdout = open(os.devnull, "w")      # the packaged app has no console
 if sys.stderr is None: sys.stderr = open(os.devnull, "w")
@@ -54,6 +54,25 @@ def free_port(start):
     return start
 
 
+def open_project_window(project):
+    project = pathlib.Path(project).resolve(strict=True)
+    if not project.is_dir():
+        raise ValueError("Choose a project folder.")
+    command = [sys.executable]
+    if not hasattr(sys, "_MEIPASS"):
+        command.append(str(pathlib.Path(__file__).resolve()))
+    # An OS-assigned port keeps simultaneously opened windows independent.
+    command.extend(["--relay", str(project), "--port", "0"])
+    subprocess.Popen(command, cwd=str(project), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=0x08000000 if os.name == "nt" else 0)
+    return {"ok": True, "project": str(project)}
+
+
+def project_window_title(project):
+    return "Agent Relay" + (" — " + pathlib.Path(project).name if project else "")
+
+
 def run_window(url):
     """Show the interface in a native window, with the splash first."""
     if sys.platform.startswith("linux") and not hasattr(sys, "_MEIPASS"):
@@ -77,7 +96,8 @@ def run_window(url):
         folder_kind = fd.FOLDER if fd else webview.FOLDER_DIALOG
         open_kind = fd.OPEN if fd else webview.OPEN_DIALOG
         page = {"url": url} if windows else {"html": splash_html()}
-        window = webview.create_window("Agent Relay", **page, width=1240, height=880, min_size=(980, 640), text_select=True, background_color="#0b0f14")
+        window = webview.create_window(project_window_title(server.Handler.relay), **page, width=1240, height=880, min_size=(980, 640), text_select=True, background_color="#0b0f14")
+        server.Handler.on_project_changed = lambda project: window.set_title(project_window_title(project))
         try: menu = appmenu.build(window, appapi.APPDATA)
         except Exception: menu = []                         # no menu is better than no window
         pick = lambda kind: (lambda title: (lambda r: r[0] if r else "")(window.create_file_dialog(kind)))
@@ -148,6 +168,7 @@ def run_window(url):
 def main(args):
     if "--port" not in args: args += ["--port", str(free_port(8765))]
     srv, options = server.setup(args)
+    server.Handler.on_open_project = open_project_window if not options.open and not os.environ.get("AGENT_RELAY_NO_WINDOW") else None
     url = f"http://{options.host}:{srv.server_port}/"
     with srv:
         if os.environ.get("AGENT_RELAY_NO_WINDOW"):
