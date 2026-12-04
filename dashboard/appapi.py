@@ -805,16 +805,11 @@ def _test_command(relay):
         return ""
 
 
-def skip_baseline(relay):
-    """Skip the baseline test run that is going on right now: leave the relay a note (.relay/skip-baseline) and end the test run it started.
-
-    The relay reads the note when the test run ends, logs the skip and goes on; it never records a pass, so the full suite is still due. Only the test run
-    is ended (the `timeout` process the relay started for it and everything below it), never the relay itself. The caller checks that the baseline is the
-    current phase, because builders run under `timeout` too."""
-    r = pathlib.Path(relay)
+def _test_run_tree(r):
+    """The test run this relay started (its `timeout` process and everything below it). -> (pids to end, error dict or None)"""
     tree, roots = relay_tree(r)
     if not roots:
-        return {"ok": False, "killed": [], "error": "The relay is not running."}
+        return [], {"ok": False, "killed": [], "error": "The relay is not running."}
     rows = osops.process_table()
     suites = [p for p in tree if p in rows and rows[p]["name"].lower().split(".")[0] == "timeout"]
     extra = []
@@ -826,17 +821,44 @@ def skip_baseline(relay):
             matching = [x for x in rows.values() if command in " ".join(x["cmd"].split())]
             suites = [x["pid"] for x in matching if x["name"].lower().split(".")[0] == "timeout"]
             if len(suites) > 1:
-                return {"ok": False, "killed": [], "error": "More than one test run is going, so I will not guess which is this relay's. Stop the relay instead."}
+                return [], {"ok": False, "killed": [], "error": "More than one test run is going, so I will not guess which is this relay's. Stop the relay instead."}
             extra = [x["pid"] for x in matching if x["pid"] != os.getpid()]
     if not suites:
-        return {"ok": False, "killed": [], "error": "The baseline test run is not running right now."}
+        return [], {"ok": False, "killed": [], "error": "The test run is not running right now."}
     doomed, frontier = set(suites) | set(extra), list(suites) + extra
     while frontier:
         cur = frontier.pop()
         for p in rows.values():
             if p["ppid"] == cur and p["pid"] not in doomed: doomed.add(p["pid"]); frontier.append(p["pid"])
+    return sorted(doomed), None
+
+
+def skip_baseline(relay):
+    """Skip the baseline test run that is going on right now: leave the relay a note (.relay/skip-baseline) and end the test run it started.
+
+    The relay reads the note when the test run ends, logs the skip and goes on; it never records a pass, so the full suite is still due. Only the test run
+    is ended (the `timeout` process the relay started for it and everything below it), never the relay itself. The caller checks that the baseline is the
+    current phase, because builders run under `timeout` too."""
+    r = pathlib.Path(relay)
+    doomed, err = _test_run_tree(r)
+    if err:
+        if err["error"] == "The test run is not running right now.": err = dict(err, error="The baseline test run is not running right now.")
+        return err
     (r / ".relay").mkdir(exist_ok=True)
     (r / ".relay" / "skip-baseline").write_text("skip", encoding="ascii")        # first: the relay checks for it the moment the test run ends
+    for pid in sorted(doomed, reverse=True): osops.kill_pid(pid)
+    return {"ok": True, "killed": sorted(doomed)}
+
+
+def end_test_run(relay, note):
+    """End a hung test run of the full suite. The note is written to the end of the test log first: the relay hands that log's last lines to the builder
+    that repairs the failed run, so the builder is told which check hung and that the relay ended it. The caller checks that the suite is the current phase."""
+    r = pathlib.Path(relay)
+    doomed, err = _test_run_tree(r)
+    if err: return err
+    try:
+        with open(r / "relay-tests.log", "a", encoding="utf-8") as fh: fh.write("\n" + note.strip() + "\n")
+    except OSError: pass
     for pid in sorted(doomed, reverse=True): osops.kill_pid(pid)
     return {"ok": True, "killed": sorted(doomed)}
 
