@@ -165,7 +165,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 
 <div id="dash" hidden>
   <nav class="dashboard-nav" aria-label="Project">
-    <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tests">Tests</button><button class="tab" data-tab="storage">Storage</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
+    <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tests">Tests</button><button class="tab" data-tab="storage">Storage</button><button class="tab" data-tab="reports">Reports</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
     <div class="row2 dashboard-actions" role="group" aria-label="Project actions">
       <button id="btnopenproject" hidden>Open another project</button>
       <button id="btnlaunch" class="go" hidden>&#9654; Launch</button>
@@ -235,6 +235,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 
   <div id="tab-tests" hidden></div>
   <div id="tab-storage" hidden></div>
+  <div id="tab-reports" hidden></div>
 
   <div id="tab-tasks" hidden></div>
 
@@ -274,6 +275,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 <script src="/council.js"></script>
 <script src="/tests.js"></script>
 <script src="/storage.js"></script>
+<script src="/reports.js"></script>
 <script>
 /* LIVE-VIEW-BEGIN */
 const liveMarkup=new WeakMap();
@@ -841,8 +843,8 @@ function renderStep(){[null,stepTools,stepProject,stepPlan,stepModels,stepStart]
 /* ------------------------------------------------------------ dashboard */
 const TASK_PAGE_SIZES=[25,50,100];
 let TAB="overview",TT={filter:"todo",q:"",page:1,pageSize:TASK_PAGE_SIZES[0],showAI:false,openTask:false};
-function showTab(n){TAB=n;document.querySelectorAll(".tab").forEach(b=>{const active=b.dataset.tab===n;b.classList.toggle("on",active);b.setAttribute("aria-current",active?"page":"false")});["overview","plan","tests","storage","tasks","setup"].forEach(x=>$("#tab-"+x).hidden=x!==n);
-  if(n==="plan")drawPlanTab();if(n==="tests")drawTestsTab();if(n==="storage")drawStorageTab();if(n==="tasks")drawTasksTab();if(n==="setup"){drawDashTools();if(!window.SETDIRTY)loadSettings();drawPhones()}}
+function showTab(n){TAB=n;document.querySelectorAll(".tab").forEach(b=>{const active=b.dataset.tab===n;b.classList.toggle("on",active);b.setAttribute("aria-current",active?"page":"false")});["overview","plan","tests","storage","reports","tasks","setup"].forEach(x=>$("#tab-"+x).hidden=x!==n);
+  if(n==="plan")drawPlanTab();if(n==="tests")drawTestsTab();if(n==="storage")drawStorageTab();if(n==="reports")drawReportsTab();if(n==="tasks")drawTasksTab();if(n==="setup"){drawDashTools();if(!window.SETDIRTY)loadSettings();drawPhones()}}
 /* ------------------------------------------------------------ phones: pairing and paired devices (the phone page is /phone) */
 let PHONE_PAIR=null,PHONE_TIMER=null,PHONE_SEEN=0;
 function ago(t){if(!t)return"never";const s=Date.now()/1000-t;return s<90?"just now":s<5400?Math.round(s/60)+" min ago":s<129600?Math.round(s/3600)+" h ago":Math.round(s/86400)+" days ago"}
@@ -1238,7 +1240,7 @@ let UP={};
 async function refreshUpdate(){
   let u;try{u=await get("/api/update/status")}catch{return}
   UP=u;const bar=$("#updatebar");if(!bar)return;
-  const show=u.supported&&(u.ready||u.state==="downloading"||(u.newer&&u.mode!=="auto")||(u.newer&&u.error));
+  const setAside=u.trial&&u.trial.state==="failed"&&u.trial.recent,show=u.supported&&(u.ready||u.state==="downloading"||setAside||(u.newer&&u.mode!=="auto")||(u.newer&&u.error));
   bar.hidden=!show;
   const go=$("#upgo"),prog=$("#upprog"),notes=$("#upnotes");
   if(show){
@@ -1246,11 +1248,12 @@ async function refreshUpdate(){
     notes.hidden=!u.url;if(u.url){notes.href=u.url;notes.dataset.ext=u.url}
     if(u.ready){$("#upmsg").textContent="Agent Relay "+u.ready+" is ready. You have "+u.current+".";go.textContent="Restart to update";go.hidden=false;go.dataset.act="apply"}
     else if(u.state==="downloading"){$("#upmsg").textContent="Downloading Agent Relay "+u.latest+"…";go.hidden=true}
+    else if(setAside){$("#upmsg").textContent=u.trial.message;go.hidden=true}
     else{$("#upmsg").textContent=(u.error||"Agent Relay "+u.latest+" is available. You have "+u.current+".");go.textContent=u.error?"Try again":"Download";go.hidden=false;go.dataset.act="download"}}
   const cur=$("#upcur");if(cur){cur.textContent="You have version "+u.current+(u.supported?(u.latest&&!u.newer?". This is the newest.":u.newer?". Version "+u.latest+" is available.":"."):". "+(u.note||""));
     document.querySelectorAll('input[name="upmode"]').forEach(r=>{r.checked=r.value===u.mode;r.disabled=!u.supported});
     $("#upcheck").disabled=!u.supported;
-    $("#upstatus").textContent=u.error||(u.checkedAt?"Checked "+new Date(u.checkedAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"")}}
+    $("#upstatus").textContent=u.error||(u.trial&&u.trial.message)||(u.checkedAt?"Checked "+new Date(u.checkedAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"")}}
 $("#upgo").onclick=async()=>{
   if($("#upgo").dataset.act==="download"){const r=await post("/api/update/download");UP=r;refreshUpdate();return}
   const ok=await RelayDialog.ask({heading:"Restart to update?",detail:"Agent Relay "+UP.ready+" opens and this window closes. A relay that is running keeps running. Other open project windows stay on the old version until you close and reopen them.",action:"Restart"});
