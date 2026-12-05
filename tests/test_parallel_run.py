@@ -285,6 +285,32 @@ class ParallelRun(unittest.TestCase):
         self.assertNotIn("waiting for memory", result.stdout)
         self.assertEqual(self.roles().count("dispatcher"), 1)
 
+    def test_a_godot_test_command_goes_through_the_guard_and_leaves_no_lock(self):
+        self.settings({"parallel": {"workers": ["codex"]}})                # serial: the relay's own test command runs after the builder
+        marker = self.mock / "godot-ran.txt"
+        (self.root / "godot-fake.py").write_text("import sys; open(sys.argv[1], 'a').write('x')\n")
+        self.set_test_command("python godot-fake.py %s  # godot" % marker.as_posix())
+        result = self.run_relay()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(marker.exists(), result.stdout)                   # the command ran through the guard
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertFalse((self.root / ".relay" / "godot.lock").exists())
+
+    @unittest.skipUnless(os.name == "nt", "the priority class is a Windows setting")
+    def test_the_relay_and_its_test_command_run_at_below_normal_priority_unless_switched_off(self):
+        (self.root / "prio.py").write_text(
+            "import ctypes, sys\n"
+            "k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = ctypes.c_void_p; k.GetPriorityClass.argtypes = [ctypes.c_void_p]\n"
+            "open(sys.argv[1], 'w').write(hex(k.GetPriorityClass(k.GetCurrentProcess())))\n")
+        for low, want in ((None, "0x4000"), (False, "0x20")):
+            out = self.mock / ("prio-%s.txt" % want)
+            self.set_test_command("python prio.py %s" % out.as_posix())
+            self.settings({"parallel": {"workers": ["codex"]}, **({} if low is None else {"lowPriority": low})})
+            result = self.run_relay()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(out.read_text(), want, "lowPriority=%r" % low)
+            out.unlink()
+
     def test_one_available_builder_means_serial(self):
         self.settings({"parallel": {"workers": ["codex"]}})
         result = self.run_relay()

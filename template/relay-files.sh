@@ -9,6 +9,10 @@
 #   Env: TEST_CMD, MAX_ROUNDS, MAX_STALLS, MAX_TASK_ROUNDS, SLEEP_ON_LIMIT, AGENT_TIMEOUT, CLAUDE_BIN, CODEX_BIN
 set -uo pipefail
 command -v python >/dev/null 2>&1 || python() { python3 "$@"; }      # Linux often has only python3
+# below-normal priority for the relay and everything it starts (AI tools, encoders, test runs), so the person's browser stays smooth (setting lowPriority, default on; #85)
+if [ -z "${RELAY_NICED:-}" ] && command -v nice >/dev/null 2>&1 && [ -f "$(dirname "$0")/relay-memory.py" ] && [ "$(python "$(dirname "$0")/relay-memory.py" priority "${1:-.}" 2>/dev/null | tr -d '\r')" = 1 ]; then
+  export RELAY_NICED=1; exec nice -n 5 bash "$0" "$@"
+fi
 
 for _v in MAX_REPAIRS MAX_TASK_ROUNDS MAX_STALLS SLEEP_ON_LIMIT; do if [ -n "${!_v+x}" ]; then eval "ENV_SET_$_v=1"; fi; done; unset _v; RELAY_RUN_OPTIONS_FROM_SETTINGS=1   # set in the environment: the settings file does not override them; the rest come from the settings file
 SLEEP_ON_LIMIT="${SLEEP_ON_LIMIT:-1800}"
@@ -203,10 +207,18 @@ Your final message: what you built, the files in $COMMIT_FILE, and the test resu
 For a visual workflow, tell the reviewer how to run the project and capture the final behavior from the tested commit.
 $HOUSE_RULES"
 
+# run_tests_cmd: the project's test command, output to stdout. A command that starts Godot goes through relay-memory.py (one Godot run at a time, after memory is free, ended after
+# godotTimeoutMinutes); every other command runs as before, ended after an hour.
+run_tests_cmd() {
+  if [ -f relay-memory.py ] && grep -qi godot <<<"$TEST_CMD"; then
+    local sh; sh=$(cygpath -w "$BASH" 2>/dev/null || echo "${BASH:-bash}")      # python must start this same bash: on Windows a bare "bash" is WSL's
+    python relay-memory.py godot-run --root . -- "$sh" -c "$TEST_CMD"
+  else timeout --kill-after=60 3600 bash -c "$TEST_CMD"; fi
+}
 # verify_round: run the project's tests for the current task; 0 when they pass and the review may start. Uses: task, TEST_CMD, TEST_LOG. Sets: suite, test_rc.
 verify_round() {
   if [ -n "$TEST_CMD" ]; then
-    timeout --kill-after=60 3600 bash -c "$TEST_CMD" > "$TEST_LOG" 2>&1; test_rc=$?
+    run_tests_cmd > "$TEST_LOG" 2>&1; test_rc=$?
     if [ "$test_rc" -eq 0 ]; then suite="PASS"; else suite="FAIL (exit $test_rc)"; fi
   else suite="not run (no test command in relay.project.json)"; : > "$TEST_LOG"; fi
   if [ "${test_rc:-1}" -ne 0 ]; then
@@ -356,7 +368,7 @@ if [ "$RESUME_PHASE" = idle ] && [ -n "$TEST_CMD" ] && python relay-pick.py done
     rm -f .relay/skip-baseline; log "baseline skipped: you chose to skip it"
   else
     log "running baseline test suite (about a few minutes)"
-    timeout --kill-after=60 3600 bash -c "$TEST_CMD" > "$TEST_LOG" 2>&1; base_rc=$?
+    run_tests_cmd > "$TEST_LOG" 2>&1; base_rc=$?
     if [ -f .relay/skip-baseline ]; then
       rm -f .relay/skip-baseline; log "baseline skipped: you chose to skip it"
     else

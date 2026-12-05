@@ -92,7 +92,7 @@ par_workers() {  # the builders that can take a lane now: installed, not waiting
   printf '%s' "${out# }"
 }
 
-par_memory() {  # par_memory <lanes wanted>: how many lanes the free memory allows (PAR_ALLOWED). Fails (so the round runs one task) when fewer than two fit. Unreadable memory never holds anything back.
+par_memory() {  # par_memory <lanes wanted> [fewest that are worth starting, default 2]: how many lanes the free memory allows (PAR_ALLOWED). Fails (so the round runs one task) when fewer than two fit. Unreadable memory never holds anything back.
   local res note
   PAR_ALLOWED=$1
   [ -f relay-memory.py ] || return 0
@@ -100,7 +100,20 @@ par_memory() {  # par_memory <lanes wanted>: how many lanes the free memory allo
   case "$res" in [0-9]*"|"*) ;; *) return 0;; esac
   PAR_ALLOWED=${res%%|*}; note=${res#*|}
   [ -z "$note" ] || log "round $round — parallel: $note"
-  [ "$PAR_ALLOWED" -ge 2 ]
+  [ "$PAR_ALLOWED" -ge "${2:-2}" ]
+}
+
+par_watch_start() {  # par_watch_start <lanes>: measure what the lanes cost in memory while they run (later rounds use it when laneMemoryMB is not set)
+  [ -f relay-memory.py ] || return 0
+  mkdir -p .relay; rm -f .relay/mem-watch.json .relay/mem-watch.json.stop
+  python relay-memory.py watch .relay/mem-watch.json "$1" >/dev/null 2>&1 &
+  PAR_WATCH=$!
+}
+
+par_watch_end() {
+  [ -n "${PAR_WATCH:-}" ] || return 0
+  : > .relay/mem-watch.json.stop; wait "$PAR_WATCH" 2>/dev/null; PAR_WATCH=""
+  python relay-memory.py learn .relay/mem-watch.json --root . >/dev/null 2>&1 || true
 }
 
 par_plan() {  # par_plan "<workers>": ask the dispatcher; the validated lanes ('T05|codex' per line) go to .relay/parallel-plan.txt. 0 when there are two or more.
@@ -262,6 +275,8 @@ side_start() {
   done
   workers=${workers# }
   [ -n "$workers" ] || return 0
+  par_memory "$(wc -w <<<"$workers")" 1 || { log "round $round — side lanes wait for memory"; return 0; }          # the main builder already runs: a side lane starts only if it fits
+  set -- $workers; [ "${PAR_ALLOWED:-$#}" -ge "$#" ] || workers=$(printf '%s ' "${@:1:$PAR_ALLOWED}"); workers=${workers% }
   [ "$(python relay-parallel.py side-count . "$main_id" | tr -d '\r')" -ge 1 ] || return 0
   mkdir -p .relay; : > .relay/side-plan.txt
   prompt=$(python relay-parallel.py side-prompt . "$workers" "$main_id" | tr -d '\r') || return 0
@@ -331,7 +346,9 @@ parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller 
     pids+=($!); ids+=("$id"); provs+=("$prov"); dirs+=("$dir"); branches+=("$branch")
   done
   [ "${#pids[@]}" -gt 0 ] || return 1
+  par_watch_start "${#pids[@]}"
   for i in "${!pids[@]}"; do wait "${pids[$i]}"; rcs[$i]=$?; [ "${rcs[$i]}" -ne 0 ] || relay_runtime lane-built "${ids[$i]}" >/dev/null 2>&1; done
+  par_watch_end
   for i in "${!ids[@]}"; do
     if par_integrate "${ids[$i]}" "${provs[$i]}" "${dirs[$i]}" "${branches[$i]}" "${rcs[$i]}"; then merged=$((merged + 1)); fi
     par_cleanup_lane "${ids[$i]}"
