@@ -200,7 +200,7 @@ par_integrate() {  # par_integrate <id> <provider> <dir> <branch> <rc>: merge, t
 SIDE_PIDS=(); SIDE_IDS=(); SIDE_PROVS=(); SIDE_DIRS=(); SIDE_BRANCHES=()
 
 side_start() {
-  SIDE_PIDS=(); SIDE_IDS=(); SIDE_PROVS=(); SIDE_DIRS=(); SIDE_BRANCHES=()
+  [ "${#SIDE_PIDS[@]}" -eq 0 ] || return 0        # lanes from an earlier round still wait for the main task to close: no new ones until they are merged
   [ "${S_MODE:-serial}" = parallel ] || return 0
   local mode=${S_SIDE_MODE:-low-usage} max=${S_SIDE_MAX:-2} main main_id=${task%% *} w workers="" count=0 line lanes=() id prov dir branch prompt
   [ "$mode" != off ] && [ -n "${TEST_CMD:-}" ] || return 0
@@ -237,6 +237,8 @@ side_start() {
 side_finish() {
   local i rc merged=0
   [ "${#SIDE_PIDS[@]}" -gt 0 ] || return 0
+  # merging a lane makes it the current task of the main tree: while the main task is still open (it has CURRENT_TASK.md and the review's feedback), the lanes wait
+  if [ -s "$TASK_FILE" ]; then log "round $round — side lanes wait: the main task is not closed yet"; return 0; fi
   log "round $round — waiting for ${#SIDE_PIDS[@]} side lane(s), then each is merged, tested and reviewed on its own"
   for i in "${!SIDE_PIDS[@]}"; do
     wait "${SIDE_PIDS[$i]}"; rc=$?

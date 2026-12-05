@@ -15,7 +15,8 @@ sys.path.insert(0, str(ROOT / "template"))
 SIDE_PLAN = {"lanes": [{"task": "T02", "builder": "copilot"}], "reason": "disjoint"}
 NO_PLAN = "I cannot decide"          # the main round then runs one task at a time, which is where side lanes belong
 
-CLAUDE = base.CLAUDE.replace('''if grep -q "^PARALLEL ROUND" <<<"$prompt"; then''', '''if grep -q "^PARALLEL ROUND (SIDE LANES)" <<<"$prompt"; then
+CLAUDE = base.CLAUDE.replace("f=$(grep -o 'tasks/T", """[ -n "$MOCK_KEEP_OPEN" ] && { printf '%s\\n' '{"type":"result","result":"reviewed"}'; exit 0; }
+f=$(grep -o 'tasks/T""").replace('''if grep -q "^PARALLEL ROUND" <<<"$prompt"; then''', '''if grep -q "^PARALLEL ROUND (SIDE LANES)" <<<"$prompt"; then
   echo side-dispatcher >> "$MOCK_ROOT/roles.txt"
   printf '%s\\n' "$prompt" > "$MOCK_ROOT/side-prompt.txt"
   python -c 'import json, os; print(json.dumps({"type": "result", "result": os.environ.get("MOCK_SIDE_PLAN", "no plan")}))'
@@ -123,6 +124,14 @@ class SideLanes(unittest.TestCase):
         self.assertIn("[ ] AUTO", self.task_text("T02"))
         self.assertEqual(self.lane_leftovers(), ([], []))
         self.assertEqual(self.git("status", "--porcelain", "--untracked-files=no"), "")
+
+    def test_side_lanes_wait_while_the_main_task_is_still_open_and_it_keeps_its_feedback(self):
+        result = self.run_side(MOCK_KEEP_OPEN="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("side lanes wait: the main task is not closed yet", result.stdout)
+        self.assertEqual((self.root / "CURRENT_TASK.md").read_text().splitlines()[0], "tasks/T01.md")      # the main task is still the current one
+        self.assertFalse((self.root / "src_T02.py").exists())
+        self.assertNotIn("relay: merge T02 (copilot build)", self.subjects())
 
     def test_a_side_builder_out_of_usage_does_not_stop_the_main_task(self):
         result = self.run_side(MOCK_COPILOT="limit")
