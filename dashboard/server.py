@@ -1183,7 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw = str(body.get("path", "")).strip()
                 d = pathlib.Path(raw).expanduser()
                 if not raw or not d.is_dir(): return reply({"ok": False, "error": "that folder does not exist"}, 400)
-                Handler.relay = d.resolve(); cfg = appapi.load_config(); cfg["project"] = str(Handler.relay); appapi.save_config(cfg)
+                Handler.relay = d.resolve(); cfg = appapi.load_config(); cfg["project"] = str(Handler.relay); appapi.save_config(cfg); appapi.remember_project(Handler.relay)
                 if Handler.on_project_changed:
                     Handler.on_project_changed(Handler.relay)
                 return reply({"ok": True, "project": str(Handler.relay), "hasRelay": bool(appapi.relay_script(Handler.relay))})
@@ -1199,6 +1199,9 @@ class Handler(BaseHTTPRequestHandler):
                 folder = pathlib.Path(target).expanduser()
                 if not folder.is_dir(): return reply({"ok": False, "error": "That project folder does not exist."}, 400)
                 return reply(Handler.on_open_project(folder.resolve()))
+            if path == "/api/project/recent/remove":
+                appapi.forget_recent(str(body.get("path", "")))
+                return reply({"ok": True, "projects": appapi.recent_projects(Handler.relay)})
             if path == "/api/project/forget":
                 Handler.relay = None; cfg = appapi.load_config(); cfg.pop("project", None); appapi.save_config(cfg)
                 if Handler.on_project_changed: Handler.on_project_changed(None)
@@ -1420,6 +1423,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(appapi.project_access(self.relay) if self.relay else {"supported": False})
             if p == "/api/notifications/status":
                 return reply({"native": Handler.on_notify is not None, "shownAt": Handler.native_notification_shown_at})
+            if p == "/api/project/recent": return reply({"ok": True, "projects": appapi.recent_projects(self.relay)})
             if p == "/api/project/windows": return reply({"supported": Handler.on_open_project is not None})
             if p.startswith("/api/council/"): return reply(self._council_get(p))
             if p == "/council.js": return self._send(200, (HERE / "council.js").read_bytes(), "text/javascript; charset=utf-8")
@@ -1583,6 +1587,7 @@ def setup(argv=None):
     a = ap.parse_args(argv)
     proj = a.relay or appapi.load_config().get("project", "")
     Handler.relay = pathlib.Path(proj).resolve() if proj and pathlib.Path(proj).is_dir() else None
+    if Handler.relay: appapi.remember_project(Handler.relay)
     Handler.providers = json.loads(pathlib.Path(a.providers).read_text(encoding="utf-8"))["providers"]
     srv = ThreadingHTTPServer((a.host, a.port), Handler); Handler.srv = srv
     if phone._load()["enabled"]: phone.start_listener(PhoneHandler)

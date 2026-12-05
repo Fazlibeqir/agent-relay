@@ -126,7 +126,7 @@ def attach(path, init_git=False):
         did.append("switched to its own work branch '%s' (your main branch is untouched)" % WORK_BRANCH)
     rel = appapi.install_relay(str(p), commit=True)
     did.append("added the relay scripts on that branch")
-    cfg = appapi.load_config(); cfg["project"] = str(p); appapi.save_config(cfg)
+    cfg = appapi.load_config(); cfg["project"] = str(p); appapi.save_config(cfg); appapi.remember_project(p)
     return {"ok": True, "path": str(p), "did": did, "info": inspect(p), "relay": rel}
 
 
