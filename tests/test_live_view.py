@@ -92,7 +92,7 @@ console.log(JSON.stringify({flow:nodes["#lv-flow"].html,log:nodes["#lv-log"].htm
         out = self.draw(state)["flow"]
         self.assertEqual(out.count('data-on="1"'), 1)               # only the lane that is really working
         self.assertEqual(out.count('data-done="1"'), 2)             # the finished lane and the reviewer that finished
-        self.assertEqual(out.count('class="lv-row"'), 2)            # builders and reviewer; no dispatcher call was reported
+        self.assertEqual(out.count('class="lv-row"'), 4)            # the whole flow is always shown: dispatcher (idle, no call reported), builders, tests, reviewer
 
     def test_the_advisor_box_never_gets_a_wire(self):
         calls = [{"role": "dispatcher", "provider": "claude", "outcome": "success", "endedAt": 400, "startedAt": 300},
@@ -134,7 +134,7 @@ console.log(JSON.stringify({flow:nodes["#lv-flow"].html,log:nodes["#lv-log"].htm
         self.assertEqual(self.draw(self.base())["sum"], "1 working")
         done = self.base(phase={"kind": "BUILD", "lanes": [{"task": "T9", "provider": "codex", "elapsed": 90, "done": True}]})
         self.assertEqual(self.draw(done)["sum"], "all idle · 1 done")
-        self.assertEqual(self.draw({"now": 1000, "providers": [], "phase": {}, "runtime": {"calls": [], "events": []}})["sum"], "nothing has run yet")
+        self.assertEqual(self.draw({"now": 1000, "providers": [], "phase": {}, "runtime": {"calls": [], "events": []}})["sum"], "all idle")
 
     def test_a_finished_lane_is_marked_done_and_does_not_pulse(self):
         state = self.base(phase={"kind": "BUILD", "lanes": [{"task": "T9", "provider": "codex", "elapsed": 90, "done": True}]})
@@ -168,10 +168,30 @@ console.log(JSON.stringify({flow:nodes["#lv-flow"].html,log:nodes["#lv-log"].htm
         self.assertNotIn("<b>", log)
         self.assertIn("&lt;b&gt;", log)
 
-    def test_with_nothing_reported_it_says_so_instead_of_showing_empty_boxes(self):
+    def test_with_nothing_reported_every_part_of_the_flow_is_still_shown_as_idle(self):
         out = self.draw({"now": 1000, "providers": [], "phase": {}, "runtime": {"calls": [], "events": []}})
-        self.assertIn("Nothing has run yet", out["flow"])
+        for text in ("Chooses the next task", "Waiting for a task", "runs after a builder finishes", "Reads the finished work"):
+            self.assertIn(text, out["flow"])
+        self.assertNotIn(">WORKING<", out["flow"])
         self.assertIn("No activity recorded yet", out["log"])
+
+    def test_the_tests_box_lights_while_the_relay_runs_the_suite_and_a_plan_and_the_relay_show_on_top(self):
+        state = {"now": 1000, "alive": True, "providers": [], "runtime": {"calls": [], "events": []},
+                 "phase": {"kind": "SUITE", "label": "Full test suite", "since": 940, "checks": {"done": 12, "total": 40, "label": "T88 guard"}},
+                 "activity": [{"kind": "relay", "title": "Relay", "what": "Full test suite", "since": 940, "on": True, "outcome": "", "detail": ""},
+                              {"kind": "plan", "title": "Plan", "what": "Planning with the AIs", "since": 950, "on": True, "outcome": "", "detail": "round 1"}]}
+        out = self.draw(state)["flow"]
+        self.assertIn("T88 guard (12 of 40)", out)
+        self.assertIn("Planning with the AIs", out)
+        self.assertEqual(out.count('data-on="1"'), 3)               # the relay, the plan and the tests
+        self.assertEqual(out.count('class="lv-row"'), 5)            # relay and plan, dispatcher, builders, tests, reviewer
+
+    def test_a_test_run_from_the_tests_tab_lights_the_same_tests_box(self):
+        state = {"now": 1000, "alive": False, "providers": [], "runtime": {"calls": [], "events": []}, "phase": {},
+                 "activity": [{"kind": "tests", "title": "Tests", "what": "All tests", "since": 970, "on": True, "outcome": "", "detail": "checking part 2"}]}
+        out = self.draw(state)["flow"]
+        self.assertIn("checking part 2", out)
+        self.assertEqual(out.count('data-on="1"'), 1)
 
     def test_a_malformed_state_does_not_throw(self):
         self.draw({"now": 1000})
