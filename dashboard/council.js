@@ -324,7 +324,7 @@ async function collectUiSnapshot(){
 
 
 /* ------------------------------------------------------------ talk it through: speak or type, the primary AI answers (and asks questions back), and the conversation becomes a plan */
-const TK={id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,wh:null,whisperHeard:false,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
+const TK={voice:(function(){try{return localStorage.getItem("relay.talk.voice")==="azure"?"azure":"device"}catch(e){return"device"}})(),id:"",msgs:[],busy:false,listening:false,loop:false,lang:"",speak:false,hands:false,rec:null,past:[],stt:undefined,webBroken:false,mode:"",live:null,wh:null,whisperHeard:false,pollTimer:null,polling:false,pending:[],speaking:false,muteUntil:0};
 const TK_LANGS=[["auto","Auto: Shqip + English (Whisper)"],["en-US","English"],["sq-AL","Shqip (Albanian)"],["mk-MK","Македонски (Macedonian)"],["de-DE","Deutsch"],["tr-TR","Türkçe"]];
 function tkStore(k,v){try{if(v===undefined)return localStorage.getItem("relay.talk."+k);localStorage.setItem("relay.talk."+k,v)}catch(e){return null}}
 function tkSupported(){return !!(window.SpeechRecognition||window.webkitSpeechRecognition)}
@@ -350,26 +350,31 @@ function drawTalk(){
     <div class="row2 small" style="margin-top:8px">
       <label>Language <select id="tk-lang" aria-label="Speaking language">${TK_LANGS.map(([c,n])=>`<option value="${c}" ${c===TK.lang?"selected":""}>${esc(n)}</option>`).join("")}</select></label>
       <label><input type="checkbox" id="tk-speak" ${TK.speak?"checked":""}> Read the replies aloud</label>
+      <label>Voice <select id="tk-voice" aria-label="Which voice reads the replies"><option value="device" ${TK.voice!=="azure"?"selected":""}>This computer's voice</option><option value="azure" ${TK.voice==="azure"?"selected":""}>Azure neural voice (your own account)</option></select></label>
+      <button id="tk-stopvoice" type="button" style="display:none">Stop voice</button>
       <button id="tk-new" type="button">New conversation</button></div>
+    <div id="tk-azure"></div>
     <p id="tk-status" class="small mute" role="status" style="margin:8px 0 0"></p>
     <p id="tk-note" class="mute small" style="margin:4px 0 0">Your words go to the AI you choose below, the same as anything else you ask it.</p>
     <div id="tk-past"></div>`;
-  tkLog();tkPast();tkSttStatus();
-  $("#tk-mic").onclick=tkListen;$("#tk-send").onclick=()=>tkSend();
+  tkLog();tkPast();tkSttStatus();tkAzureDraw();
+  $("#tk-mic").onclick=tkListen;
+  $("#tk-voice").onchange=e=>{tkCancelVoice();TK.voice=e.target.value==="azure"?"azure":"device";tkStore("voice",TK.voice);tkAzureDraw()};
+  $("#tk-stopvoice").onclick=()=>{tkStopSpeaking();tkSay("Stopped.","mute")};$("#tk-send").onclick=()=>tkSend();
   $("#tk-text").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();tkSend()}};
   $("#tk-lang").onchange=async e=>{
     TK.lang=e.target.value;tkStore("lang",TK.lang);TK.stt=undefined;
     const wasLive=TK.mode==="live";if(wasLive)tkStop();                       // the listener was started for the old language
     await tkSttStatus();if(wasLive)tkListen()};
-  $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak&&window.speechSynthesis)speechSynthesis.cancel()};
+  $("#tk-speak").onchange=e=>{TK.speak=e.target.checked;tkStore("speak",TK.speak?"1":"0");if(!TK.speak)tkCancelVoice()};
   $("#tk-new").onclick=()=>{tkStop();TK.id="";TK.msgs=[];tkLog();tkSay("");$("#tk-text").value=""};
 }
-function tkStop(){tkPttCancel();TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.wh){TK.wh.stop();TK.wh=null}if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;if(window.speechSynthesis)speechSynthesis.cancel();tkMic()}
+function tkStop(){tkPttCancel();TK.loop=false;clearInterval(TK.pollTimer);TK.pollTimer=null;if(TK.wh){TK.wh.stop();TK.wh=null}if(TK.mode==="live"){TK.live=null;try{post("/api/speech/live/stop",{})}catch(e){}}TK.mode="";if(TK.rec){try{TK.rec.onend=null;TK.rec.abort()}catch(e){}TK.rec=null}TK.listening=false;tkCancelVoice();tkMic()}
 function tkListenWeb(){
   const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(TK.listening){tkStop();tkSay("");return}
   if(!SR){tkSay("Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");$("#tk-text").focus();return}
-  if(window.speechSynthesis)speechSynthesis.cancel();                // so it does not hear its own voice
+  tkCancelVoice();                // so it does not hear its own voice
   const r=new SR();r.lang=TK.lang;r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
   let heard="";
   r.onstart=()=>{TK.listening=true;tkMic();tkSay("Listening… speak now.","mute")};
@@ -463,7 +468,7 @@ async function tkListen(){
   tkSay(l?"Windows can listen in "+l+", not in this language. Pick that language, or type (Windows+H also dictates into the box).":"Voice input is not available in this window. Type in the box, or press Windows+H to dictate into it.","bad");
   $("#tk-text").focus()}
 async function tkLiveStart(){
-  if(window.speechSynthesis)speechSynthesis.cancel();
+  tkCancelVoice();
   let r;try{r=await post("/api/speech/live/start",{lang:TK.lang})}catch(e){r={ok:false,error:e.message}}
   if(!r.ok){tkSay(r.error||"Could not start listening.","bad");return}
   TK.mode="live";TK.live={n:0,quiet:0};TK.pending=[];TK.listening=true;tkMic();
@@ -509,7 +514,7 @@ async function tkOfferWhisper(){
   TK.stt=undefined;await tkSttStatus();tkSay("Speech is set up. Press Talk.","ok")}
 async function tkWhisperStart(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){tkSay("This window cannot use the microphone. Type instead.","bad");return}
-  if(window.speechSynthesis)speechSynthesis.cancel();
+  tkCancelVoice();
   let stream;try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}catch(e){tkSay(tkMicError(e),"bad");return}
   const AC=window.AudioContext||window.webkitAudioContext,ctx=new AC(),src=ctx.createMediaStreamSource(stream),proc=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();
   mute.gain.value=0;let chunks=[],st=tkVadNew();const lang=TK.lang;TK.pending=[];
@@ -559,6 +564,7 @@ function tkSpeak(text,done){
   next()}
 /* The AI's reply arrives as it is written: it grows in its bubble, and each sentence that is finished is spoken while the rest is still coming. */
 function tkSayQueue(sentence){
+  if(tkAzureOn()){tkAzureSay(sentence);return}
   if(!TK.speak||!window.speechSynthesis||!sentence)return;
   TK.sq=TK.sq||{q:[],busy:false};TK.sq.q.push(sentence);if(!TK.sq.busy)tkSayNext()}
 function tkSayNext(){
@@ -572,7 +578,7 @@ function tkSayNext(){
   u.onstart=()=>{if(TK.tm&&TK.tm.spokenMs===null){TK.tm.spokenMs=performance.now()-TK.tm.t0;tkTimingSend()}};
   u.onend=u.onerror=()=>{if(!TK.speaking){sq.q=[];sq.busy=false;return}tkSayNext()};speechSynthesis.speak(u)}
 function tkTimingSend(){const m=TK.tm;if(!m||m.sent||m.textMs===null)return;m.sent=true;post("/api/talk/timing",{ai:m.ai,textMs:m.textMs,spokenMs:m.spokenMs,chars:m.chars,speak:m.spokenMs!==null}).catch(()=>{})}
-function tkStopSpeaking(){TK.speaking=false;if(TK.sq){TK.sq.q=[];TK.sq.busy=false;TK.sq.after=null}if(window.speechSynthesis)speechSynthesis.cancel()}
+function tkStopSpeaking(){TK.speaking=false;if(TK.sq){TK.sq.q=[];TK.sq.busy=false;TK.sq.after=null}tkCancelVoice()}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
   n.value="";TK.busy=true;const t0=performance.now();TK.msgs.push({role:"owner",text});tkLog();tkSay("");
@@ -580,7 +586,7 @@ async function tkSend(){
   if(!st.ok){TK.busy=false;tkLog();tkSay(st.error||"The AI did not answer.","bad");if(TK.mode==="live")tkFlushPending();return}
   TK.id=st.id;const bubble={role:"ai",text:"",ai:st.ai,streaming:true};TK.msgs.push(bubble);tkLog();
   TK.tm={t0,ai:st.ai||"",textMs:null,spokenMs:null,chars:0,sent:false};         // the time from sending what was said to the first words and the first spoken word, for the Talk timing log
-  let spoken=0,j=null,lost=0;const speakingOn=TK.speak&&window.speechSynthesis;
+  let spoken=0,j=null,lost=0;const speakingOn=tkCanSpeak();
   const step=r=>{j=r;                                             // one answer from the AI: shows it, speaks the finished sentences; true when it is over
     if(!j.ok&&!j.done){j.done=true}                                 // an explicit failure is final; only a failed request is retried
     if(j.text&&j.text!==bubble.text){if(TK.tm&&TK.tm.textMs===null)TK.tm.textMs=performance.now()-TK.tm.t0;bubble.text=j.text;tkLog()}
@@ -603,7 +609,97 @@ async function tkSend(){
   const again=()=>{
     if(TK.mode==="live")tkFlushPending();
     else if(TK.mode==="web"&&TK.loop&&PL.kind==="talk"&&TAB==="plan"&&!TK.listening)tkListenWeb()};
-  if(speakingOn&&TK.sq&&(TK.sq.busy||TK.sq.q.length))TK.sq.after=again;else again()}
+  if(speakingOn&&tkVoiceBusy())tkVoiceAfter(again);else again()}
+/* ------------------------------------------------------------ Azure neural voices (#53): the person's own Azure Speech resource. Opt-in. Nothing else steps in when it cannot speak: the reply stays as text. */
+const AZ={status:null,q:[],busy:false,audio:null,gen:0,failed:"",open:false,msg:"",msgCls:"mute",testing:false};
+function tkAzureOn(){return TK.voice==="azure"}
+function tkCanSpeak(){return !!TK.speak&&(tkAzureOn()||!!window.speechSynthesis)}
+function tkVoiceBusy(){return tkAzureOn()?(AZ.busy||AZ.q.length>0):!!(TK.sq&&(TK.sq.busy||TK.sq.q.length))}
+function tkVoiceAfter(fn){if(tkAzureOn())AZ.after=fn;else if(TK.sq)TK.sq.after=fn}
+function tkCancelVoice(){if(window.speechSynthesis)speechSynthesis.cancel();tkAzureCancel()}
+function tkAzureCancel(){AZ.gen++;AZ.q=[];AZ.busy=false;AZ.after=null;if(AZ.audio){try{AZ.audio.onended=AZ.audio.onerror=null;AZ.audio.pause()}catch(e){}AZ.audio=null}tkVoiceButton()}
+function tkVoiceButton(){const b=$("#tk-stopvoice");if(b)b.style.display=(TK.speaking||AZ.busy)?"":"none"}
+async function tkAzureStatus(){try{AZ.status=await get("/api/azure/status")}catch(e){AZ.status=null}return AZ.status}
+function tkAzureProfile(){const s=AZ.status;return s&&s.profiles.find(p=>p.id===s.active)||null}
+function tkAzureLang(sentence){const c=String(tkReplyLang(sentence,TK.lang)||"en").slice(0,2);return ["en","sq","mk"].includes(c)?c:"en"}
+function tkAzureFetch(item){                                // asks for the audio of one sentence once; the next sentences are asked for while this one plays
+  if(!item.p)item.p=(async()=>{
+    const res=await fetch("/api/azure/speak",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:item.text,lang:item.lang,id:(AZ.status&&AZ.status.active)||""})});
+    if((res.headers.get("Content-Type")||"").startsWith("audio/")){const b=await res.blob();return{ok:true,url:URL.createObjectURL(b),chars:+res.headers.get("X-Azure-Chars")||0,used:+res.headers.get("X-Azure-Used")||0,ms:+res.headers.get("X-Azure-Ms")||0}}
+    return await res.json()})().catch(e=>({ok:false,code:"app",error:"The app did not answer: "+e.message}));
+  return item.p}
+function tkAzureSay(sentence){if(!TK.speak||!sentence||AZ.failed)return;AZ.q.push({text:sentence,lang:tkAzureLang(sentence)});tkAzureNext()}
+async function tkAzureNext(){
+  if(AZ.busy)return;AZ.busy=true;const gen=AZ.gen;
+  while(AZ.q.length&&gen===AZ.gen){
+    const item=AZ.q.shift();AZ.q.slice(0,2).forEach(tkAzureFetch);
+    const r=await tkAzureFetch(item);if(gen!==AZ.gen)return;
+    if(!r.ok){tkAzureFail(r);AZ.q=[];break}
+    if(TK.tm&&TK.tm.spokenMs===null){TK.tm.audioMs=r.ms;TK.tm.spokenMs=performance.now()-TK.tm.t0;tkTimingSend()}
+    if(!TK.speaking){TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{})}       // the microphone pauses while the voice talks
+    tkVoiceButton();
+    await new Promise(res=>{const a=new Audio(r.url);AZ.audio=a;const end=()=>{try{URL.revokeObjectURL(r.url)}catch(e){}res()};a.onended=a.onerror=end;a.play().catch(end)});
+    if(gen!==AZ.gen)return}
+  if(gen!==AZ.gen)return;AZ.busy=false;AZ.audio=null;tkAzureDone()}
+function tkAzureDone(){
+  tkVoiceButton();
+  if(TK.speaking){TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{})}
+  const f=AZ.after;AZ.after=null;f&&f()}                    // listening resumes cleanly, also after a failure
+function tkAzureFail(r){
+  AZ.failed=r.code||"error";
+  tkSay("Reading aloud paused: "+(r.error||"Azure did not answer")+" The reply is still here as text.","bad");
+  tkAzureStatus().then(tkAzureDraw);
+  const b=$("#tk-status");if(b&&!$("#tk-azretry")){const btn=document.createElement("button");btn.id="tk-azretry";btn.type="button";btn.textContent="Try again";btn.style.marginLeft="8px";
+    btn.onclick=async()=>{const p=tkAzureProfile();if(p)await post("/api/azure/retry",{id:p.id});AZ.failed="";btn.remove();tkSay("Voice ready again. It reads the next reply.","mute");tkAzureStatus().then(tkAzureDraw)};b.appendChild(btn)}
+  tkAzureDone()}
+const AZ_NOTE="Your replies are spoken by Microsoft Azure AI Speech using your own Azure resource. Each sentence is sent to Azure (not the words you speak). The free F0 tier includes 500,000 characters a month; Agent Relay counts them and stops at the limit you set. If the voice cannot speak, the reply stays as text.";
+function tkAzureBar(p){const pct=Math.min(100,Math.round(100*p.used/Math.max(1,p.monthlyLimit)));return `<div style="height:6px;background:var(--line,#ddd);border-radius:3px;margin:4px 0" role="img" aria-label="${pct} percent of the monthly limit used"><div style="height:6px;width:${pct}%;background:${pct>=90?"var(--bad,#c0392b)":"var(--ok,#2e7d32)"};border-radius:3px"></div></div>`}
+function tkAzureDraw(){
+  const box=$("#tk-azure");if(!box)return;
+  if(!tkAzureOn()){box.innerHTML='<p class="mute small" style="margin:6px 0 0">Better voices for English, Albanian and Macedonian: choose <b>Azure neural voice</b> above and connect your own free Azure Speech resource.</p>';return}
+  if(!AZ.status){box.innerHTML='<p class="mute small" role="status">Loading…</p>';tkAzureStatus().then(tkAzureDraw);return}
+  const st=AZ.status,ps=st.profiles;
+  const rows=ps.map(p=>{
+    const pause=p.paused?`<div class="warnc small">Paused: ${p.paused.reason==="key"?"Azure did not accept the key.":p.paused.reason==="quota"?"Azure reported a limit.":"Azure was not answering."} <button type="button" data-az="retry" data-id="${esc(p.id)}">Try again</button></div>`:"";
+    return `<div class="card" style="margin:6px 0;padding:8px 10px"><b>${esc(p.name)}</b> <span class="mute small">${esc(p.region)}${p.active?" · in use":""}${p.voiceCount?" · "+p.voiceCount+" voices":""}</span>
+      <div class="small">${p.used.toLocaleString()} of ${p.monthlyLimit.toLocaleString()} characters used this month (${p.remaining.toLocaleString()} left)</div>${tkAzureBar(p)}${pause}
+      <div class="row2" style="margin-top:6px">${p.active?"":`<button type="button" data-az="active" data-id="${esc(p.id)}">Use this one</button>`}<button type="button" data-az="test" data-id="${esc(p.id)}">Test connection</button><button type="button" data-az="edit" data-id="${esc(p.id)}">Change limit or key</button><button type="button" data-az="disconnect" data-id="${esc(p.id)}">Disconnect</button></div></div>`}).join("");
+  box.innerHTML=`<details id="tk-azd" ${AZ.open||!ps.length?"open":""} style="margin-top:8px"><summary>Azure voice${ps.length?" — "+ps.length+" connected":" — not connected yet"}</summary>
+    <p class="mute small" style="margin:6px 0">${esc(AZ_NOTE)}</p>${rows}
+    <form id="tk-azform" class="row2" style="margin-top:6px;align-items:flex-end" autocomplete="off">
+      <input type="hidden" id="az-id"><label class="small">Name<br><input id="az-name" type="text" maxlength="40" placeholder="Personal" style="width:110px"></label>
+      <label class="small">Region<br><input id="az-region" type="text" maxlength="30" placeholder="westeurope" style="width:110px" autocapitalize="off"></label>
+      <label class="small">Key<br><input id="az-key" type="password" autocomplete="new-password" placeholder="KEY 1" style="width:190px" aria-describedby="az-keynote"></label>
+      <label class="small">Monthly limit<br><input id="az-limit" type="number" min="1000" step="1000" value="${st.defaultLimit}" style="width:110px"></label>
+      <button id="az-save" type="submit" class="pri">Connect and test</button></form>
+    <p id="az-keynote" class="mute small" style="margin:4px 0">The key stays on this computer, encrypted for your Windows user. It is never put in a project, a log or an export. Disconnect deletes it.</p>
+    <p id="az-msg" class="small ${AZ.msgCls}" role="status">${esc(AZ.msg)}</p>
+    <details style="margin-top:4px"><summary>How to get a free Azure Speech resource</summary><ol class="small" style="margin:6px 0;padding-left:20px">
+      <li>Sign in to the <a href="https://portal.azure.com" target="_blank" rel="noopener">Azure portal</a> (a free Azure account is enough).</li>
+      <li>Create a <b>Speech</b> resource. Choose the pricing tier <b>Free (F0)</b>, and a region close to you.</li>
+      <li>Open the resource, then <b>Keys and Endpoint</b>. Copy <b>KEY 1</b> and the <b>Location/Region</b> (for example westeurope).</li>
+      <li>Paste them above and press <b>Connect and test</b>. The test only lists the voices; it uses no characters.</li>
+      <li>Albanian (Anila, Ilir), Macedonian (Marija, Aleksandar) and English voices are used when your resource offers them.</li></ol>
+      <a class="small" href="${esc(st.setupUrl)}" target="_blank" rel="noopener">Microsoft's setup guide</a></details></details>`;
+  const msg=(t,c)=>{AZ.msg=t;AZ.msgCls=c||"mute";const n=$("#az-msg");if(n){n.textContent=t;n.className="small "+AZ.msgCls}};
+  $("#tk-azd").addEventListener("toggle",e=>{AZ.open=e.target.open});
+  $("#tk-azform").onsubmit=async e=>{e.preventDefault();
+    const body={id:$("#az-id").value,name:$("#az-name").value,region:$("#az-region").value,key:$("#az-key").value,limit:$("#az-limit").value};
+    msg("Saving…");let r;try{r=await post("/api/azure/save",body)}catch(x){r={ok:false,error:x.message}}
+    $("#az-key").value="";if(!r.ok){msg(r.error||"Could not save.","bad");return}
+    if(!(AZ.status&&AZ.status.active&&AZ.status.profiles.length))await post("/api/azure/active",{id:r.id}).catch(()=>{});
+    msg("Testing the connection…");const t=await post("/api/azure/test",{id:r.id}).catch(x=>({ok:false,error:x.message}));
+    await tkAzureStatus();AZ.failed="";
+    tkAzureDraw();msg(t.ok?"Connected. "+t.voiceCount+" voices are available on this resource"+tkAzureVoices(t)+".":"Saved, but the test failed: "+(t.error||"unknown error"),t.ok?"ok":"bad")};
+  box.querySelectorAll("[data-az]").forEach(b=>b.onclick=async()=>{
+    const id=b.dataset.id,p=ps.find(x=>x.id===id),act=b.dataset.az;
+    if(act==="active"){await post("/api/azure/active",{id});AZ.failed="";await tkAzureStatus();tkAzureDraw()}
+    else if(act==="retry"){await post("/api/azure/retry",{id});AZ.failed="";await tkAzureStatus();tkAzureDraw()}
+    else if(act==="test"){b.disabled=true;msg("Testing…");const t=await post("/api/azure/test",{id}).catch(x=>({ok:false,error:x.message}));await tkAzureStatus();tkAzureDraw();msg(t.ok?"Connected. "+t.voiceCount+" voices"+tkAzureVoices(t)+".":(t.error||"The test failed."),t.ok?"ok":"bad")}
+    else if(act==="edit"){$("#az-id").value=id;$("#az-name").value=p.name;$("#az-region").value=p.region;$("#az-limit").value=p.monthlyLimit;$("#az-key").placeholder="leave empty to keep the stored key";$("#az-name").focus();msg("Change what you need and press Connect and test. An empty key keeps the one stored.")}
+    else if(act==="disconnect"){if(!confirm("Disconnect "+p.name+"? Its key and its character count are deleted from this computer. Nothing changes in your Azure account."))return;await post("/api/azure/disconnect",{id});await tkAzureStatus();tkAzureDraw();msg("Disconnected.")}})}
+function tkAzureVoices(t){const v=t.voices||{},names={en:"English",sq:"Albanian",mk:"Macedonian"};return "; "+Object.keys(names).map(k=>names[k]+": "+(v[k]&&v[k].voice?v[k].voice.split("-").slice(2).join("-").replace("Neural",""):"none")).join(", ")}
+
 function tkTranscript(){return "## Conversation with the owner (spoken or typed; speech is transcribed and may contain mistakes)\n\n"+TK.msgs.map(m=>(m.role==="owner"?"**Owner:** ":"**AI:** ")+m.text.replace(/\s*\n\s*/g," ")).join("\n\n")+"\n"}
 async function startTalkPlan(){
   readPlanForm();const f=PL.form,msg=$("#pl-msg");
