@@ -13,3 +13,11 @@ First finding on the owner's PC (16 GB): the browser used about 6.6 GB across 95
 Test servers, headless game runs, video encoders and browser helpers that the relay's tools started and left running for hours, with their parent gone, are listed under "Forgotten programs" and closed only when the person presses the button. Each is checked again just before it is closed (same number, same start time, still a leftover).
 
 Never listed: this app and what started it, the relay and everything it started, browsers, chat apps, games and the AI apps. A program must be orphaned, older than 3 hours (12 for browser helpers) and match a short list of what the relay's tools start.
+
+## Performance tab
+
+Shows, live while the tab is open (every 3 seconds, and sampling stops by itself soon after you look away): processor, memory, disk activity and the graphics card with a short history, a plain-words "What this says" (for example when one group of programs holds a big share of the memory), and every running program grouped by who started it (the relay and its tools, AI apps, browsers, games and launchers, Windows, everything else) with each group expandable. It only reads; forgotten programs are counted here and closed from the Storage tab. Backend: `/api/perf`, `perfsample.Live`.
+
+## Closing the app closes what it started
+
+When the app ends (window closed, Quit app, the update restart), `appexit.py` stops the test run and the game it started that are still going, with everything they started. The relay keeps running (the Quit button says so), and the AI tools, helper services, speech engine and microphone are handled as before. Tested with real processes, including a normal interpreter exit.

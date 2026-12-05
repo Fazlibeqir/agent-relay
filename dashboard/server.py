@@ -30,7 +30,9 @@ import reviewmedia
 import liveactivity
 import testruns
 import testsinfo
+import appexit
 import leftovers
+import perfsample
 import storageinfo
 import crashreport
 import docconvert
@@ -1418,6 +1420,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/inbox": return reply(inbox.issues(self.relay) if self.relay else {"ok": True, "repo": "", "items": [], "note": "Choose a project first."})
             if p == "/reports.js": return self._send(200, (HERE / "reports.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/leftovers": return reply({"ok": True, **leftovers.scan()})
+            if p == "/api/perf": return reply(perfsample.LIVE.snapshot())
+            if p == "/performance.js": return self._send(200, (HERE / "performance.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/storage": return reply(storageinfo.state(self.relay) if self.relay else {"project": False})
             if p == "/storage.js": return self._send(200, (HERE / "storage.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/tests/run": return reply(testruns.status(self.relay) if self.relay else {"state": "none"})

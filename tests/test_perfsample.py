@@ -68,10 +68,13 @@ class Report(unittest.TestCase):
         self.assertIn("not the limit", " ".join(idle["findings"]))
 
     def test_busy_disk_and_idle_gpu(self):
-        r = ps.report([row(0, busy=97, disk=80.0, gpu={"util": 2.0, "memUsedMB": 900.0, "memTotalMB": 12288.0, "name": "RTX"})])
+        gpu = {"util": 2.0, "memUsedMB": 900.0, "memTotalMB": 12288.0, "name": "RTX"}
+        r = ps.report([row(i, busy=97, disk=80.0, gpu=gpu) for i in range(ps.DISK_SUSTAINED)])
         text = " ".join(r["findings"])
-        self.assertIn("disk was busy", text)
+        self.assertIn("disk stayed", text)
         self.assertIn("idle", text)
+        burst = ps.report([row(0, busy=100, disk=600.0), row(1, busy=5), row(2, busy=100)])          # short bursts are normal
+        self.assertNotIn("disk stayed", " ".join(burst["findings"]))
 
     def test_a_calm_recording_says_so_and_renders(self):
         r = ps.report([row(0, cpu=60), row(5, cpu=70)])
@@ -86,6 +89,103 @@ class Report(unittest.TestCase):
             path.write_text(json.dumps(row(0)) + "\nnot json\n" + json.dumps({"other": 1}) + "\n", encoding="utf-8")
             self.assertEqual(len(ps.load(path)), 1)
         self.assertEqual(ps.load("missing.jsonl"), [])
+
+
+class Groups(unittest.TestCase):
+    def test_programs_belong_to_the_right_group(self):
+        self.assertEqual(ps.group_of("python")[0], "relay")
+        self.assertEqual(ps.group_of("godot.windows.editor.x86_64")[0], "relay")
+        self.assertEqual(ps.group_of("Chrome")[0], "browser")
+        self.assertEqual(ps.group_of("msedgewebview2")[0], "browser")
+        self.assertEqual(ps.group_of("claude")[0], "ai")
+        self.assertEqual(ps.group_of("steamwebhelper")[0], "launchers")
+        self.assertEqual(ps.group_of("svchost")[0], "windows")
+        self.assertEqual(ps.group_of("somethingelse")[0], "other")
+
+    def test_groups_are_totalled_and_sorted_biggest_first(self):
+        out = ps.groups([["python", 100, 2], ["chrome", 6000, 90], ["chrome helper", 10, 1], ["claude", 1800, 9], ["python3", 50, 1]])
+        self.assertEqual([g["key"] for g in out], ["browser", "ai", "relay"])
+        browser = out[0]
+        self.assertEqual((browser["mb"], browser["count"]), (6010, 91))
+        self.assertEqual(browser["programs"][0]["name"], "chrome")
+        self.assertEqual(out[2]["mb"], 150)
+
+    def test_the_relays_own_share_does_not_count_the_ai_apps(self):
+        rows = [row(0, avail=800, top=[["claude", 3000, 9], ["python", 200, 2]])]
+        self.assertIn("outside the relay", " ".join(ps.report(rows)["findings"]))
+
+
+class BiggestShare(unittest.TestCase):
+    def test_a_big_browser_share_is_named_with_a_tip(self):
+        note = ps.biggest_group_note(ps.groups([["chrome", 6600, 90], ["python", 100, 1]]), 16000)
+        self.assertEqual(len(note), 1)
+        self.assertIn("Browsers use 6.4 GB, 41% of the memory", note[0])
+        self.assertIn("memory saver", note[0])
+
+    def test_small_shares_and_the_relay_or_windows_are_not_blamed(self):
+        self.assertEqual(ps.biggest_group_note(ps.groups([["chrome", 1000, 5]]), 16000), [])
+        self.assertEqual(ps.biggest_group_note(ps.groups([["godot", 9000, 3]]), 16000), [])
+        self.assertEqual(ps.biggest_group_note(ps.groups([["svchost", 9000, 3]]), 16000), [])
+        self.assertEqual(ps.biggest_group_note([], 16000), [])
+
+
+class LiveSampler(unittest.TestCase):
+    def fake(self):
+        calls = []
+
+        def sampler(previous, full):
+            calls.append(full)
+            n = len(calls)
+            r = row(float(n), cpu=n)
+            if full:
+                r["all"] = [["chrome", 5000, 9], ["python", 100, 1]]
+            return r, (n, n)
+        return sampler, calls
+
+    def test_first_look_warms_up_then_snapshots_have_history_and_groups(self):
+        import time
+        sampler, calls = self.fake()
+        live = ps.Live(sampler)
+        live.EVERY, live.LINGER = 0.05, 5
+        self.assertTrue(live.snapshot()["warming"])
+        time.sleep(0.4)
+        snap = live.snapshot()
+        self.assertFalse(snap["warming"])
+        self.assertGreaterEqual(len(snap["history"]), 2)
+        self.assertEqual(snap["groups"][0]["key"], "browser")
+        self.assertNotIn("all", snap["latest"])
+        self.assertTrue(all("all" not in r for r in list(live.rows)[:-1]))        # only the newest row keeps the full list
+        self.assertEqual(snap["history"][-1]["ramUsedMB"], 16000 - 4000)
+
+    def test_it_stops_sampling_soon_after_nobody_looks(self):
+        import time
+        sampler, calls = self.fake()
+        live = ps.Live(sampler)
+        live.EVERY, live.LINGER = 0.05, 0.2
+        live.snapshot()
+        time.sleep(0.8)
+        count = len(calls)
+        time.sleep(0.4)
+        self.assertEqual(len(calls), count)
+        self.assertIsNone(live.thread)
+        live.snapshot()                                                           # looking again starts it again
+        time.sleep(0.3)
+        self.assertGreater(len(calls), count)
+
+    def test_a_failing_reading_does_not_stop_the_sampler(self):
+        import time
+        n = []
+
+        def sampler(previous, full):
+            n.append(1)
+            if len(n) == 1:
+                raise OSError("no counters")
+            return row(1.0), (1, 1)
+        live = ps.Live(sampler)
+        live.EVERY, live.LINGER = 0.05, 5
+        live.snapshot()
+        time.sleep(0.4)
+        self.assertFalse(live.snapshot()["warming"])
 
 
 if __name__ == "__main__":
