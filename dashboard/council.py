@@ -933,6 +933,23 @@ def talk_poll(jid):
     return {"ok": job["ok"] or not job["done"], "text": job["text"], "complete": job["complete"] or job["done"], "done": job["done"], "error": job["error"], "id": job["conv"], "ai": job["ai"], "turns": job["turns"]}
 
 
+def talk_events(jid, interval=0.1, idle_beat=15.0, clock=time.time, nap=time.sleep):
+    """The same answers as talk_poll, but as they happen: yields the reply state each time its text, completeness or ending changes (and None as a heartbeat while nothing changes, so a
+    stalled connection is noticed), and stops after the final one. The page uses this for the live reply and falls back to asking again and again if the stream breaks."""
+    last, beat = None, clock()
+    while True:
+        state = talk_poll(jid)
+        key = (state.get("text"), state.get("complete"), state.get("done"), state.get("error"))
+        if key != last:
+            last, beat = key, clock()
+            yield state
+            if state.get("done"): return
+        elif clock() - beat >= idle_beat:
+            beat = clock()
+            yield None
+        nap(interval)
+
+
 def talk_send(relay, tid, text, settings=None, ai=""):
     """Add what the owner said, ask the primary AI (the dispatcher in the settings, else the first AI that works) and keep both turns. Returns the reply."""
     text = (text or "").strip()[:4000]
