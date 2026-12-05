@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dashboard"))
@@ -158,6 +159,73 @@ class TaskProgress(unittest.TestCase):
         tried = picker.tried_and_failed({"reviews": {"T01": reviews}}, "T01")
         self.assertEqual(len(tried), picker.TRIED_LIMIT)
         self.assertIn("problem 10", tried[-1])
+
+    TASK = ("# T01 - Smooth the camera\n- [ ] AUTO: Sprint camera stays inside the frame\n- [x] AUTO: Unit tests pass\n- [ ] HUMAN: Feel check\n\n"
+            "## Constraints\n- Do not touch the network code\n- Keep the frame rate above 60\n\n## Notes\n- not a constraint\n")
+
+    def state_for_brief(self, evidence_head="aaaa1111"):
+        directory = self.root / ".relay"
+        directory.mkdir(exist_ok=True)
+        absolute = str(self.root / "logs" / "evidence-1.log")
+        (directory / "state.json").write_text(json.dumps({
+            "task": "T01", "evidence": {"head": evidence_head, "log": absolute},
+            "calls": [{"task": "T01", "role": "builder", "provider": "codex", "outcome": "success", "afterHead": "aaaa1111",
+                       "changedFiles": ["scripts/camera.gd", str(self.root / "scripts" / "rig.gd")]}],
+            "reviews": {"T01": [{"number": 1, "build": "aaaa1111", "status": "changes requested", "feedback": "Still jitters at sprint speed"}]}}))
+
+    def test_brief_holds_goal_constraints_remaining_work_files_and_project_relative_evidence(self):
+        self.task(self.TASK)
+        self.state_for_brief()
+        with unittest.mock.patch.object(picker, "head_commit", return_value="aaaa1111"):
+            picker.pick(self.root)
+        brief = json.loads((self.root / ".relay/handoffs/T01.json").read_text())
+        self.assertEqual(brief["goal"], "T01 - Smooth the camera")
+        self.assertEqual(brief["constraints"], ["Do not touch the network code", "Keep the frame rate above 60"])
+        self.assertEqual(brief["openGates"], ["AUTO: Sprint camera stays inside the frame"])
+        self.assertEqual(brief["commit"], "aaaa1111")
+        self.assertEqual(brief["lastStage"], "codex builder: success")
+        self.assertEqual(brief["changedFiles"], ["scripts/camera.gd", "scripts/rig.gd"])
+        self.assertEqual(brief["evidence"], {"build": "aaaa1111", "log": "logs/evidence-1.log", "stale": False, "why": ""})
+        self.assertNotIn(str(self.root).replace("\\", "/"), json.dumps(brief).replace("\\\\", "/"))
+
+    def test_evidence_is_marked_stale_when_the_build_or_the_task_changed(self):
+        self.task(self.TASK)
+        self.state_for_brief()
+        with unittest.mock.patch.object(picker, "head_commit", return_value="bbbb2222"):
+            picker.pick(self.root)
+        brief = json.loads((self.root / ".relay/handoffs/T01.json").read_text())
+        self.assertTrue(brief["evidence"]["stale"])
+        self.assertIn("project has changed", brief["evidence"]["why"])
+        self.assertIn("STALE", (self.root / "CURRENT_TASK.md").read_text())
+        self.task(self.TASK + "- a new requirement\n")
+        with unittest.mock.patch.object(picker, "head_commit", return_value="aaaa1111"):
+            picker.pick(self.root)
+        self.assertIn("task file changed", json.loads((self.root / ".relay/handoffs/T01.json").read_text())["evidence"]["why"])
+
+    def test_a_builder_can_resume_on_another_checkout_from_the_saved_brief(self):
+        import shutil
+        self.task(self.TASK)
+        self.state_for_brief()
+        with unittest.mock.patch.object(picker, "head_commit", return_value="aaaa1111"):
+            picker.pick(self.root)
+        other = self.root.parent / (self.root.name + "-other")
+        self.addCleanup(shutil.rmtree, other, True)
+        (other / "tasks").mkdir(parents=True)
+        shutil.copy(self.root / "tasks/T01.md", other / "tasks/T01.md")
+        (other / ".relay/handoffs").mkdir(parents=True)
+        shutil.copy(self.root / ".relay/handoffs/T01.json", other / ".relay/handoffs/T01.json")        # only the brief travels: no state.json, no logs
+        with unittest.mock.patch.object(picker, "head_commit", return_value="cccc3333"):
+            picker.pick(other)
+        brief = json.loads((other / ".relay/handoffs/T01.json").read_text())
+        self.assertTrue(brief["carried"])
+        self.assertEqual(brief["review"]["feedback"], "Still jitters at sprint speed")
+        self.assertEqual(brief["changedFiles"], ["scripts/camera.gd", "scripts/rig.gd"])
+        self.assertEqual(brief["openGates"], ["AUTO: Sprint camera stays inside the frame"])
+        self.assertEqual(brief["lastStage"], "codex builder: success")
+        self.assertTrue(brief["evidence"]["stale"])
+        text = (other / "CURRENT_TASK.md").read_text()
+        self.assertIn("Still jitters at sprint speed", text)
+        self.assertIn("STALE", text)
 
     def test_missing_progress_does_not_break_the_custom_review_page(self):
         self.task("# T01 - Review\nImplementation notes without acceptance records.\n")

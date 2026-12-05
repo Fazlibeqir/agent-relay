@@ -102,6 +102,29 @@ def task_builders(state):
     ]
 
 
+# What an AI says when its context is full. Only the END of its output is read (the task text echoed earlier in a log can mention token limits without anything being full).
+CONTEXT_RE = re.compile(r"context[ _](length|window)[ _](exceeded|limit|is full)|exceeds? (the )?(model'?s? )?(maximum )?context|maximum context length|context_length_exceeded"
+                        r"|prompt is too long|input is too long|too many tokens in (the )?(prompt|input)|conversation is too long|compact(ion)? (is )?required", re.I)
+INFER_LOG_BYTES = 500_000      # a guess, to be tuned from the measurements: a failed or timed-out call whose output grew this large without a message may have run out of room
+
+
+def context_limit(live, outcome):
+    """'provider' when the end of the AI's own output reports a full context; 'inferred' for an error or timeout with a very large output and no such message; else None.
+    Kept apart from the outcome (quota, timeout, error) so the two can be counted separately."""
+    if outcome == "success":
+        return None
+    try:
+        size = live.stat().st_size
+        with open(live, "rb") as handle:
+            handle.seek(max(0, size - 4000))
+            tail = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    if CONTEXT_RE.search(tail):
+        return "provider"
+    return "inferred" if outcome in ("error", "timeout") and size >= INFER_LOG_BYTES else None
+
+
 def reported_models(provider, path):
     with path.open(encoding="utf-8", errors="replace") as stream:
         if provider == "claude":
@@ -401,6 +424,7 @@ class Runtime:
         live = self.safe_path(call["log"], extensions=False)
         if live.is_file():
             call["outputHash"] = digest(live)
+            call["contextLimit"] = context_limit(live, outcome)       # None when it did not happen: the key's presence tells the report that this call was checked
             models = reported_models(call["provider"], live)
             if models:
                 call.update(reportedModel=models[-1], reportedModels=models)

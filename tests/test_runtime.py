@@ -95,6 +95,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.runtime.eligible("reviewer", "claude", "claude-sonnet-test")[0])
         self.assertIsNone(self.runtime.state()["calls"][0]["reportedModel"])
 
+    def test_a_finished_call_records_whether_the_context_was_full_apart_from_its_outcome(self):
+        def recorded(**kw):
+            cid = self.call(**kw)
+            return next(c for c in self.runtime.state()["calls"] if c["id"] == cid)
+        full = recorded(output="working\nError: prompt is too long\n", code=1, outcome="error")
+        self.assertEqual((full["outcome"], full["contextLimit"]), ("error", "provider"))
+        quota = recorded(output="You hit your usage limit\n", code=1, outcome="quota")
+        self.assertEqual((quota["outcome"], quota["contextLimit"]), ("quota", None))
+        ok = recorded()
+        self.assertIn("contextLimit", ok)          # the key is there on every checked call, so a report can tell old calls from checked ones
+        self.assertIsNone(ok["contextLimit"])
+
     def test_opaque_quota_call_without_edits_does_not_block_fallback_review(self):
         self.call(model="auto", code=1, outcome="quota")
         self.call(provider="opencode", model="opencode/known-model")
