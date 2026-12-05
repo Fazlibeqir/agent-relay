@@ -1233,6 +1233,7 @@ function render(s){
   }else if(!WZ.project.canStart&&WZ.project.taskCount){
     n=`<div class="big">${WZ.project.taskCount} saved tasks</div><div class="mute">${esc(WZ.project.startError)}</div>`;
   }
+  if(s.alive&&s.memoryNote)n+=`<div class="warnc small" role="status">Short of memory: ${esc(s.memoryNote.msg.replace(/^waiting for memory: /,""))} <span class="mute">(${esc(s.memoryNote.ts)})</span></div>`;
   $("#now").innerHTML=n+whyHtml(s.why);
   $("#skipbase").hidden=!(s.alive&&ph&&ph.kind==="BASELINE");
   setLiveHTML("#providers",s.providers.map(p=>{

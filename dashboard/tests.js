@@ -64,7 +64,7 @@ function tsDrawRun(){
   const keep=box.querySelector("#ts-cmd-all")?{all:$("#ts-cmd-all").value,cmdOne:$("#ts-cmd-one").value,open:$("#ts-settings").open}:null;
   const c=TS.opts.config,r=TS.run||{state:"none"},running=r.state==="running";
   const canAll=!!c.all.trim(),canOne=(c.one||"").includes("{test}");
-  const status={passed:`<span class="ok">Passed</span>`,failed:`<span class="bad">Failed</span>`,stopped:`<span class="mute">Stopped</span>`,lost:`<span class="mute">Ended without a result (the app was restarted)</span>`,running:`<span>Running…</span>`}[r.state]||"";
+  const status={passed:`<span class="ok">Passed</span>`,failed:`<span class="bad">Failed</span>`,stopped:`<span class="mute">Stopped</span>`,timeout:`<span class="bad">Ended: a Godot run may only take so long (godotTimeoutMinutes in relay.settings.json, 30 by default)</span>`,lost:`<span class="mute">Ended without a result (the app was restarted)</span>`,running:`<span>Running…</span>`}[r.state]||"";
   box.innerHTML=`<div class="card">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <button class="go" id="ts-all" ${running||!canAll?"disabled":""}>Run all tests</button>

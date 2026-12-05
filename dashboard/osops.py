@@ -178,6 +178,62 @@ def kill_pid(pid):
         except OSError: pass
 
 
+# ---------------------------------------------------------------- limits for programs this app starts (#85)
+BELOW_NORMAL = 0x00004000 if IS_WIN else 0
+
+
+def lower_priority_kwargs():
+    """Popen arguments that start a program at below-normal priority (Windows priority class, Linux nice 5) so the person's browser stays smooth; its children inherit it."""
+    if IS_WIN: return {"creationflags": NO_WINDOW | BELOW_NORMAL}
+    return {"start_new_session": True, "preexec_fn": lambda: os.nice(5)}
+
+
+class KillOnClose:
+    """A Windows Job Object that ends the process assigned to it, and everything that process started, when the last handle to the job closes: when close() is called, or when this app itself
+    dies without cleaning up. Only for a process this app started (it takes the Popen). Windows only; elsewhere adopt() returns None and the caller relies on its own cleanup.
+    A child the process started in the very first instant, before the assignment, is not in the job."""
+    def __init__(self, handle, kernel32):
+        self.handle, self.kernel32 = handle, kernel32
+
+    @classmethod
+    def adopt(cls, proc):
+        if not IS_WIN: return None
+        from ctypes import wintypes
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64), ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD), ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Counters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_ulonglong) for n in ("ReadOps", "WriteOps", "OtherOps", "ReadBytes", "WriteBytes", "OtherBytes")]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("Basic", Basic), ("Io", Counters), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        job = k.CreateJobObjectW(None, None)
+        if not job: return None
+        info = Extended()
+        info.Basic.LimitFlags = 0x2000                       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) or not k.AssignProcessToJobObject(job, int(proc._handle)):
+            k.CloseHandle(job)
+            return None
+        return cls(job, k)
+
+    def close(self):
+        """Closing the job ends whatever of the tree is still running."""
+        if self.handle:
+            self.kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+
 def relay_roots(rows, project, me):
     """The launcher of THIS project's relay: on Windows its PowerShell window process, on Linux the bash running the relay script in that folder."""
     key = str(pathlib.Path(project).resolve()).lower()

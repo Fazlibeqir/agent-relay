@@ -92,6 +92,17 @@ par_workers() {  # the builders that can take a lane now: installed, not waiting
   printf '%s' "${out# }"
 }
 
+par_memory() {  # par_memory <lanes wanted>: how many lanes the free memory allows (PAR_ALLOWED). Fails (so the round runs one task) when fewer than two fit. Unreadable memory never holds anything back.
+  local res note
+  PAR_ALLOWED=$1
+  [ -f relay-memory.py ] || return 0
+  res=$(python relay-memory.py lanes "$1" 2>/dev/null | tr -d '\r') || res=""
+  case "$res" in [0-9]*"|"*) ;; *) return 0;; esac
+  PAR_ALLOWED=${res%%|*}; note=${res#*|}
+  [ -z "$note" ] || log "round $round — parallel: $note"
+  [ "$PAR_ALLOWED" -ge 2 ]
+}
+
 par_plan() {  # par_plan "<workers>": ask the dispatcher; the validated lanes ('T05|codex' per line) go to .relay/parallel-plan.txt. 0 when there are two or more.
   local workers=$1 prompt
   mkdir -p .relay; : > .relay/parallel-plan.txt
@@ -304,9 +315,12 @@ parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller 
   par_sweep
   # the dispatcher costs an AI call: ask it only when two or more tasks could start now
   if [ "$(python relay-parallel.py count . | tr -d '\r')" -lt 2 ]; then log "round $round — fewer than two tasks can start now; one task at a time this round"; return 1; fi
+  # memory first: it costs nothing, and the dispatcher's AI call is not spent on a round that cannot start
+  par_memory "$#" || { log "round $round — one task at a time this round"; return 1; }
   log "round $round — parallel mode: the dispatcher plans a round for $workers"
   par_plan "$workers" || { log "round $round — no two tasks can be built together right now; one task at a time this round"; return 1; }
   mapfile -t lanes < .relay/parallel-plan.txt
+  [ "${#lanes[@]}" -le "$PAR_ALLOWED" ] || lanes=("${lanes[@]:0:$PAR_ALLOWED}")        # the lanes that do not fit in memory are planned again in a later round
   for line in "${lanes[@]}"; do
     line=${line%$'\r'}; id=${line%%|*}; prov=${line##*|}
     dir="$(par_lanes_root)/$id"; branch=$(par_branch "$id")

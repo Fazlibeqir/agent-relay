@@ -5,8 +5,11 @@ They run in the project folder through the system shell, one run at a time, with
 relay is working in the same project: two runs at once would slow each other down and can share the same cache and temporary folders.
 
   .relay/tests-tab.json         {"all": "command", "one": "command with {test}"}
-  .relay/tests-tab-run.json     the latest run: label, command, startedAt, endedAt, exitCode, stopped
+  .relay/tests-tab-run.json     the latest run: label, command, startedAt, endedAt, exitCode, stopped, timedOut
   .relay/tests-tab-run.log      its output
+
+Godot runs (a command that names godot) are guarded (#85): one at a time across projects, only while free memory is above the floor (memguard), at below-normal priority,
+inside a Windows Job Object (the OS ends the tree if the app dies), and ended after godotTimeoutMinutes (relay.settings.json, default 30, 0 = no limit).
 """
 import json
 import os
@@ -16,6 +19,7 @@ import subprocess
 import threading
 import time
 
+import memguard
 import osops
 
 NAME = re.compile(r"^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,159}$")
@@ -24,6 +28,9 @@ TAIL_BYTES = 30_000
 LIVE = {}            # project -> the running Popen (a run that survived an app restart is reported as ended without a result)
 THREADS = {}         # project -> the thread that records how that run ended
 LOCK = threading.Lock()
+GODOT = re.compile(r"godot", re.I)
+GODOT_RUNS = set()     # the projects whose live run is a Godot run
+DEFAULT_GODOT_MINUTES = 30
 
 
 def _paths(relay):
@@ -148,10 +155,32 @@ def status(relay, tail=TAIL_BYTES):
             output = handle.read().decode("utf-8", errors="replace")
     except OSError:
         output = ""
-    state = "running" if running else "stopped" if run.get("stopped") else "lost" if run.get("lost") else "passed" if run.get("exitCode") == 0 else "failed"
+    state = "running" if running else "timeout" if run.get("timedOut") else "stopped" if run.get("stopped") else "lost" if run.get("lost") else "passed" if run.get("exitCode") == 0 else "failed"
     return {"state": state, "label": run.get("label", ""), "command": run.get("command", ""), "startedAt": run.get("startedAt"), "endedAt": run.get("endedAt"),
             "exitCode": run.get("exitCode"), "seconds": round((time.time() if running else run.get("endedAt") or time.time()) - (run.get("startedAt") or time.time()), 1),
             "output": output}
+
+
+def godot_minutes(relay):
+    try:
+        raw = json.loads((pathlib.Path(relay) / "relay.settings.json").read_text(encoding="utf-8-sig"))
+        value = raw.get("godotTimeoutMinutes")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            return value
+    except (OSError, ValueError, AttributeError):
+        pass
+    return DEFAULT_GODOT_MINUTES
+
+
+def godot_refusal(relay, command):
+    """Why a Godot run must not start now (another one is going, or memory is tight), or "" when it may."""
+    if not GODOT.search(command):
+        return ""
+    with LOCK:
+        other = [k for k in GODOT_RUNS if k != str(relay) and LIVE.get(k) is not None and LIVE[k].poll() is None]
+    if other:
+        return "Another Godot run is going (%s). Godot runs go one at a time on this computer so they do not fill its memory; wait for it or stop it." % pathlib.Path(other[0]).name
+    return memguard.check(relay)["message"]
 
 
 def start(relay, mode, test="", relay_running=False):
@@ -173,6 +202,10 @@ def start(relay, mode, test="", relay_running=False):
         command, label = cfg["one"].replace("{test}", test), "One test: " + test
     else:
         return {"ok": False, "error": "Unknown kind of run."}
+    refusal = godot_refusal(relay, command)
+    if refusal:
+        return {"ok": False, "error": refusal}
+    is_godot = bool(GODOT.search(command))
     _, run_file, log_file = _paths(relay)
     log_file.parent.mkdir(parents=True, exist_ok=True)
     began = time.time()
@@ -182,20 +215,41 @@ def start(relay, mode, test="", relay_running=False):
     handle.write(("$ " + command + "\n").encode("utf-8"))
     handle.flush()
     try:
-        kwargs = {"creationflags": osops.NO_WINDOW} if osops.IS_WIN else {"start_new_session": True}
+        kwargs = osops.lower_priority_kwargs() if is_godot else {"creationflags": osops.NO_WINDOW} if osops.IS_WIN else {"start_new_session": True}
         proc = subprocess.Popen(command, shell=True, cwd=str(relay), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, **kwargs)
     except OSError as error:
         handle.close()
         _write(run_file, dict(run, endedAt=time.time(), exitCode=-1))
         return {"ok": False, "error": "Could not start the command: %s" % error}
+    job = osops.KillOnClose.adopt(proc) if is_godot else None           # the OS ends the Godot tree if this app dies; closed (and so ended) when the run is over
     with LOCK:
         LIVE[str(relay)] = proc
+        if is_godot:
+            GODOT_RUNS.add(str(relay))
+    limit = godot_minutes(relay) * 60 if is_godot else 0
 
     def finish():
-        code = proc.wait()
+        timed_out = False
+        try:
+            code = proc.wait(timeout=limit or None)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            _kill_tree(proc)
+            code = proc.wait()
+        finally:
+            if job:
+                job.close()
+            with LOCK:
+                GODOT_RUNS.discard(str(relay))
         handle.close()
+        if timed_out:
+            try:
+                with open(log_file, "ab") as more:
+                    more.write(("\n[stopped: a Godot run may take at most %d minutes]\n" % (limit // 60)).encode("utf-8"))
+            except OSError:
+                pass
         current = _json(run_file)
-        _write(run_file, dict(run, stopped=bool(current.get("stopped")), endedAt=time.time(), exitCode=code))
+        _write(run_file, dict(run, stopped=bool(current.get("stopped")), timedOut=timed_out, endedAt=time.time(), exitCode=code))
     thread = threading.Thread(target=finish, daemon=True)
     with LOCK:
         THREADS[str(relay)] = thread
@@ -218,6 +272,11 @@ def stop(relay):
         return {"ok": False, "error": "No test run is going."}
     _, run_file, _ = _paths(relay)
     _write(run_file, dict(_json(run_file), stopped=True))                 # first: the run's end is then recorded as a stop, not a failure
+    return {"ok": True, "killed": _kill_tree(proc)}
+
+
+def _kill_tree(proc):
+    """Ends a program this app started and everything it started."""
     rows = osops.process_table()
     doomed, frontier = {proc.pid}, [proc.pid]
     while frontier:
@@ -228,4 +287,4 @@ def stop(relay):
                 frontier.append(row["pid"])
     for pid in sorted(doomed, reverse=True):
         osops.kill_pid(pid)
-    return {"ok": True, "killed": sorted(doomed)}
+    return sorted(doomed)
