@@ -30,6 +30,7 @@ import reviewmedia
 import liveactivity
 import testruns
 import testsinfo
+import leftovers
 import storageinfo
 import crashreport
 import docconvert
@@ -1308,6 +1309,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = testruns.start(Handler.relay, body.get("mode"), body.get("test", ""), appapi.relay_running(Handler.relay))
                 return reply(result, 200 if result["ok"] else 409)
             if path == "/api/tests/stop": return reply(testruns.stop(Handler.relay))
+            if path == "/api/leftovers/stop": return reply({"ok": True, **leftovers.stop(body.get("items"))})
             if path == "/api/storage/scan": return reply(storageinfo.state(Handler.relay, rescan=True))
             if path == "/api/storage/clean":
                 busy = appapi.relay_running(Handler.relay) or testruns.status(Handler.relay).get("state") == "running"
@@ -1415,6 +1417,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/reports": return reply({"reports": crashreport.listing()})
             if p == "/api/inbox": return reply(inbox.issues(self.relay) if self.relay else {"ok": True, "repo": "", "items": [], "note": "Choose a project first."})
             if p == "/reports.js": return self._send(200, (HERE / "reports.js").read_bytes(), "text/javascript; charset=utf-8")
+            if p == "/api/leftovers": return reply({"ok": True, **leftovers.scan()})
             if p == "/api/storage": return reply(storageinfo.state(self.relay) if self.relay else {"project": False})
             if p == "/storage.js": return self._send(200, (HERE / "storage.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/tests/run": return reply(testruns.status(self.relay) if self.relay else {"state": "none"})
