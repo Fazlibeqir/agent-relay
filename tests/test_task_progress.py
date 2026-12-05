@@ -125,6 +125,40 @@ class TaskProgress(unittest.TestCase):
         self.assertEqual(handoff["review"]["feedback"], "Slow the camera down")
         self.assertIn("Slow the camera down", (self.root / "CURRENT_TASK.md").read_text())
 
+    def test_handoff_lists_what_already_failed_so_it_is_not_repeated(self):
+        self.task("# T01\n- [ ] AUTO: Repair\n")
+        directory = self.root / ".relay"
+        directory.mkdir()
+        reviews = [{"number": 1, "build": "aaaaaaaaaaaa", "status": "changes requested", "feedback": "The camera jitters when sprinting"},
+                   {"number": 2, "build": "bbbbbbbbbbbb", "status": "superseded", "feedback": "ignored"},
+                   {"number": 3, "build": "cccccccccccc", "status": "changes requested", "feedback": "Smoothing made the lag worse"},
+                   {"number": 4, "build": "dddddddddddd", "status": "pending"}]
+        calls = [{"task": "T01", "role": "builder", "provider": "codex", "outcome": "error"}, {"task": "T01", "role": "builder", "provider": "codex", "outcome": "error"},
+                 {"task": "T01", "role": "builder", "provider": "claude", "outcome": "success"}, {"task": "T02", "role": "builder", "provider": "codex", "outcome": "error"}]
+        (directory / "state.json").write_text(json.dumps({"reviews": {"T01": reviews}, "calls": calls}))
+        picker.pick(self.root)
+        handoff = json.loads((directory / "handoffs/T01.json").read_text())
+        tried = handoff["doNotRepeat"]
+        self.assertEqual(len(tried), 3)
+        self.assertIn("camera jitters", tried[0])
+        self.assertIn("Smoothing made the lag worse", tried[1])
+        self.assertEqual(tried[2], "codex as builder ended in error 2 times")
+        text = (self.root / "CURRENT_TASK.md").read_text()
+        self.assertIn("DO NOT REPEAT", text)
+        self.assertIn("- Review 1 (build aaaaaaaaaa) was not accepted: The camera jitters when sprinting", text)
+
+    def test_nothing_failed_means_no_do_not_repeat_section(self):
+        self.task("# T01\n- [ ] AUTO: First\n")
+        picker.pick(self.root)
+        self.assertNotIn("DO NOT REPEAT", (self.root / "CURRENT_TASK.md").read_text())
+        self.assertEqual(json.loads((self.root / ".relay/handoffs/T01.json").read_text())["doNotRepeat"], [])
+
+    def test_the_failed_list_keeps_only_the_newest_entries(self):
+        reviews = [{"number": n, "build": "b%d" % n, "status": "changes requested", "feedback": "problem %d" % n} for n in range(1, 12)]
+        tried = picker.tried_and_failed({"reviews": {"T01": reviews}}, "T01")
+        self.assertEqual(len(tried), picker.TRIED_LIMIT)
+        self.assertIn("problem 10", tried[-1])
+
     def test_missing_progress_does_not_break_the_custom_review_page(self):
         self.task("# T01 - Review\nImplementation notes without acceptance records.\n")
         (self.root / "relay.sh").touch()
