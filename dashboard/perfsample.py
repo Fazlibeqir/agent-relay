@@ -13,16 +13,27 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 
 IS_WIN = os.name == "nt"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# programs the relay itself starts or depends on; everything else is "other programs"
-RELAY_TOOLS = ("python", "godot", "git", "bash", "sh", "ffmpeg", "claude", "codex", "opencode", "copilot", "gh", "node", "agent-browser", "cmd", "conhost")
+# who a program belongs to, by name (the first group that matches wins). "relay" is what the relay and this app start; the rest are for the person to see.
+GROUPS = (
+    ("relay", "Agent Relay and its tools", ("python", "godot", "git", "bash", "sh", "ffmpeg", "gh", "cmd", "conhost", "relay", "agentrelay")),
+    ("ai", "AI apps and helpers", ("claude", "chatgpt", "codex", "opencode", "copilot", "gemini", "cursor", "node", "agent-browser", "ollama")),
+    ("browser", "Browsers", ("chrome", "msedge", "firefox", "brave", "opera", "msedgewebview2", "iexplore")),
+    ("launchers", "Games and launchers", ("steam", "epic", "eos", "razer", "nvcontainer", "nvidia", "gamemanager", "origin", "battle.net", "ubisoft", "gog", "discord")),
+    ("windows", "Windows", ("svchost", "system", "memory compression", "dwm", "explorer", "csrss", "lsass", "msmpeng", "searchhost", "startmenuexperiencehost", "wininit",
+                            "services", "registry", "textinputhost", "runtimebroker", "fontdrvhost", "sihost", "ctfmon", "taskhostw", "audiodg", "securityhealth", "widgets",
+                            "smss", "winlogon", "spoolsv", "wmiprvse", "dllhost", "backgroundtaskhost", "applicationframehost", "shellexperiencehost", "searchindexer")),
+)
+OTHER = ("other", "Everything else")
 LOW_RAM_MB = 1500           # less than this available counts as short of memory
 BUSY_CPU = 90               # percent
 SUSTAINED = 4               # this many samples in a row
+DISK_SUSTAINED = 3          # the disk must stay busy this many samples in a row to count (a single burst is normal)
 
 
 def _run(cmd, timeout=20):
@@ -153,16 +164,20 @@ def disk():
     return None, None
 
 
-def sample(previous_cpu=None):
-    """One reading. previous_cpu is the cpu_times() from the last call (None for the first, which then reports 0 %)."""
+def sample(previous_cpu=None, full=False):
+    """One reading. previous_cpu is the cpu_times() from the last call (None for the first, which then reports 0 %). full=True adds every program as row["all"]."""
     now_cpu = cpu_times()
     total, avail, used, limit = memory()
     procs = processes()
     top = sorted(([n, round(v[1]), v[0]] for n, v in procs.items()), key=lambda r: -r[1])[:10]
     mbs, busy = disk()
-    return {"t": round(time.time(), 1), "cpu": cpu_percent(previous_cpu, now_cpu) if previous_cpu else 0.0, "ramTotalMB": round(total), "ramAvailMB": round(avail),
+    everything = [[n, round(v[1]), v[0]] for n, v in procs.items() if v[1] >= 5] if full else None
+    row = {"t": round(time.time(), 1), "cpu": cpu_percent(previous_cpu, now_cpu) if previous_cpu else 0.0, "ramTotalMB": round(total), "ramAvailMB": round(avail),
             "commitUsedMB": round(used), "commitLimitMB": round(limit), "diskMBs": None if mbs is None else round(mbs, 1), "diskBusy": None if busy is None else round(busy),
-            "gpu": gpu(), "top": top}, now_cpu
+            "gpu": gpu(), "top": top}
+    if everything is not None:
+        row["all"] = everything
+    return row, now_cpu
 
 
 def run(path, seconds=None, interval=5.0):
@@ -176,6 +191,70 @@ def run(path, seconds=None, interval=5.0):
             if end and time.time() >= end:
                 return
             time.sleep(interval)
+
+
+def biggest_group_note(grouped, total_mb):
+    """When one group outside the relay holds a big share of the memory, say so: that is where the gain is."""
+    if not grouped or not total_mb:
+        return []
+    top = grouped[0]
+    if top["key"] in ("relay", "windows") or top["mb"] < 0.3 * total_mb:
+        return []
+    tip = {"browser": " Closing tabs, or turning on the browser's memory saver, is the biggest gain.", "ai": " Closing AI apps you are not using frees the most.",
+           "launchers": " Closing game launchers you are not using frees memory."}.get(top["key"], "")
+    return ["%s use %s, %d%% of the memory, the biggest share.%s" % (top["label"], "%.1f GB" % (top["mb"] / 1024) if top["mb"] >= 1024 else "%d MB" % top["mb"], round(100 * top["mb"] / total_mb), tip)]
+
+
+class Live:
+    """Samples every few seconds while someone is looking (the Performance tab asks for a snapshot), and stops by itself soon after they look away."""
+    EVERY = 3.0
+    LINGER = 45.0
+    KEEP = 120
+
+    def __init__(self, sampler=None):
+        self.sampler = sampler or sample
+        self.rows = deque(maxlen=self.KEEP)
+        self.lock = threading.Lock()
+        self.thread = None
+        self.last_look = 0.0
+        self.previous = None
+
+    def _loop(self):
+        while time.time() - self.last_look < self.LINGER:
+            try:
+                row, self.previous = self.sampler(self.previous, True)
+            except Exception:
+                time.sleep(self.EVERY)
+                continue
+            with self.lock:
+                if self.rows:
+                    self.rows[-1].pop("all", None)         # only the newest row keeps the full list
+                self.rows.append(row)
+            time.sleep(self.EVERY)
+        with self.lock:
+            self.thread = None
+
+    def snapshot(self):
+        self.last_look = time.time()
+        with self.lock:
+            if self.thread is None:
+                self.previous = None
+                self.thread = threading.Thread(target=self._loop, daemon=True)
+                self.thread.start()
+            rows = list(self.rows)
+        if not rows:
+            return {"ok": True, "warming": True}
+        latest = rows[-1]
+        recent = [{k: v for k, v in r.items() if k != "all"} for r in rows[-60:]]
+        summary = report(recent)
+        grouped = groups(latest.get("all") or latest.get("top", []))
+        words = (summary.get("findings", []) if summary.get("ok") else []) + biggest_group_note(grouped, latest.get("ramTotalMB", 0))
+        return {"ok": True, "warming": False, "latest": {k: v for k, v in latest.items() if k != "all"}, "history": [{"t": r["t"], "cpu": r["cpu"], "ramUsedMB": r["ramTotalMB"] - r["ramAvailMB"],
+                "disk": r.get("diskMBs"), "gpu": (r.get("gpu") or {}).get("util")} for r in recent],
+                "groups": grouped, "findings": words}
+
+
+LIVE = Live()
 
 
 # ------------------------------------------------------------------ the report
@@ -195,8 +274,32 @@ def load(path):
     return rows
 
 
+def group_of(name):
+    """(key, label) of the group a program belongs to."""
+    name = str(name).lower()
+    for key, label, names in GROUPS:
+        if any(name == n or name.startswith(n) for n in names):
+            return key, label
+    return OTHER
+
+
 def is_relay_tool(name):
-    return any(name == t or name.startswith(t) for t in RELAY_TOOLS)
+    return group_of(name)[0] == "relay"
+
+
+def groups(programs):
+    """[[name, MB, count], ...] -> [{key, label, mb, count, programs: [{name, mb, count}]}] biggest group first, biggest program first."""
+    out = {}
+    for name, mb, count in programs:
+        key, label = group_of(name)
+        g = out.setdefault(key, {"key": key, "label": label, "mb": 0, "count": 0, "programs": []})
+        g["mb"] += mb
+        g["count"] += count
+        g["programs"].append({"name": name, "mb": mb, "count": count})
+    for g in out.values():
+        g["programs"].sort(key=lambda x: -x["mb"])
+        g["mb"] = round(g["mb"])
+    return sorted(out.values(), key=lambda g: -g["mb"])
 
 
 def longest_run(flags):
@@ -225,7 +328,7 @@ def report(rows):
            "ram": {"totalMB": rows[0]["ramTotalMB"], "minAvailMB": min(avail), "avgAvailMB": round(sum(avail) / n), "lowShare": round(100.0 * sum(a < LOW_RAM_MB for a in avail) / n),
                    "peakCommitShare": round(100 * commit)},
            "worstMoment": {"t": worst["t"], "availMB": worst["ramAvailMB"], "top": top, "relayToolsMB": relay_mb, "otherMB": other_mb},
-           "disk": {"peakMBs": max(disks) if disks else None, "avgMBs": round(sum(disks) / len(disks), 1) if disks else None, "peakBusy": max(busy) if busy else None},
+           "disk": {"peakMBs": max(disks) if disks else None, "avgMBs": round(sum(disks) / len(disks), 1) if disks else None, "peakBusy": max(busy) if busy else None, "busyRun": longest_run([b >= 90 for b in busy])},
            "gpu": {"name": gpus[0]["name"], "avgUtil": round(sum(g["util"] for g in gpus) / len(gpus)), "peakUtil": max(g["util"] for g in gpus),
                    "peakMemMB": max(g["memUsedMB"] for g in gpus), "memTotalMB": gpus[0]["memTotalMB"]} if gpus else None}
     out["findings"] = findings(out)
@@ -250,8 +353,8 @@ def findings(r):
         out.append("The processor stayed above %d%% for %d samples in a row (peak %s%%): work that is CPU-bound was waiting for it." % (BUSY_CPU, r["cpu"]["sustained"], r["cpu"]["peak"]))
     elif r["cpu"]["avg"] < 40:
         out.append("The processor averaged only %s%%: it was not the limit. The time went on waiting for AI calls, the network or the disk." % r["cpu"]["avg"])
-    if r["disk"]["peakBusy"] is not None and r["disk"]["peakBusy"] >= 90:
-        out.append("The disk was busy up to %d%% (peak %s MB/s). Keep project folders and caches on the fast drive, and consider excluding them from the virus scanner." % (r["disk"]["peakBusy"], r["disk"]["peakMBs"]))
+    if r["disk"]["busyRun"] >= DISK_SUSTAINED:
+        out.append("The disk stayed at or above 90%% busy for %d samples in a row (peak %s MB/s). Keep project folders and caches on the fast drive, and consider excluding them from the virus scanner." % (r["disk"]["busyRun"], r["disk"]["peakMBs"]))
     if r["gpu"] and r["gpu"]["peakUtil"] < 15:
         out.append("The graphics card (%s) was idle (peak %d%%). It only helps for speech recognition and video encoding." % (r["gpu"]["name"], r["gpu"]["peakUtil"]))
     return out or ["Nothing ran short in this recording."]
