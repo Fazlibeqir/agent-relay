@@ -37,6 +37,10 @@ DEFAULTS = {
     #   mode "low-usage" (default): only when the main builder is at or above nearLimit, so the work goes on while it cannot.  "always": whenever a builder is idle.  "off".
     #   max: side lanes at most.  waitMinutes: how long a side lane may build (it is stopped after that).
     "sideLanes": {"mode": "low-usage", "max": 2, "waitMinutes": 60},
+    # spareChores: while the main builder works, an AI that has nothing to do (not the main builder, not in a side lane) does one small job in an empty scratch folder
+    # (it cannot change the project): a draft reply for an open GitHub issue (`gh` must be signed in; nothing is posted unless postComments is true) and a second
+    # opinion on a rejected task (added to its notes). mode "on" or "off".  max: chores at the same time.  waitMinutes: how long one chore may take.
+    "spareChores": {"mode": "on", "issues": True, "rejected": True, "postComments": False, "max": 1, "waitMinutes": 15},
     "fallbackMaxPerDay": 10,
     # nearLimit: move to the next AI BEFORE one runs out. When Claude or Codex reports a usage window at or above this share (0.9 = 90%) that has not reset yet,
     # the relay tries the other AIs first and uses that one only when none of them can. 0 turns it off. Only what the tool itself reported is used.
@@ -119,6 +123,9 @@ def load(path):
     side = raw.get("sideLanes")
     if isinstance(side, dict): cfg["sideLanes"] = {**cfg["sideLanes"], **side}
     elif side is not None: problems["errors"].append("sideLanes must be an object")
+    chores = raw.get("spareChores")
+    if isinstance(chores, dict): cfg["spareChores"] = {**cfg["spareChores"], **chores}
+    elif chores is not None: problems["errors"].append("spareChores must be an object")
     cfg["models"].update(raw.get("models") or {})
     for key in ("capabilities", "limits"):
         if key in raw:
@@ -187,6 +194,13 @@ def validate(cfg, problems):
     if not isinstance(workers, list) or any(w not in ("codex", "copilot", "opencode") for w in workers):
         errs.append("parallel.workers must list codex, copilot and opencode (Claude plans and reviews; it does not build in parallel)")
     elif len(workers) != len(set(workers)): errs.append("parallel.workers contains duplicate providers")
+    chores = cfg["spareChores"]
+    if chores.get("mode") not in ("off", "on"): errs.append("spareChores.mode must be off or on")
+    for key in ("issues", "rejected", "postComments"):
+        if not isinstance(chores.get(key), bool): errs.append("spareChores.%s must be true or false" % key)
+    for key, low, high in (("max", 1, 3), ("waitMinutes", 5, 60)):
+        v = chores.get(key)
+        if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high: errs.append("spareChores.%s must be a whole number from %d to %d" % (key, low, high))
     side = cfg["sideLanes"]
     if side.get("mode") not in ("off", "low-usage", "always"): errs.append("sideLanes.mode must be off, low-usage or always")
     for key, low, high in (("max", 1, 3), ("waitMinutes", 5, 240)):
@@ -245,6 +259,13 @@ def shell(path):
     out.append(f"S_SIDE_MODE='{cfg['sideLanes']['mode']}'")
     out.append(f"S_SIDE_MAX='{cfg['sideLanes']['max']}'")
     out.append(f"S_SIDE_WAIT='{cfg['sideLanes']['waitMinutes']}'")
+    sc = cfg["spareChores"]
+    out.append(f"S_CHORE_MODE='{sc['mode']}'")
+    out.append(f"S_CHORE_ISSUES='{1 if sc['issues'] else 0}'")
+    out.append(f"S_CHORE_REJECTED='{1 if sc['rejected'] else 0}'")
+    out.append(f"S_CHORE_POST='{1 if sc['postComments'] else 0}'")
+    out.append(f"S_CHORE_MAX='{sc['max']}'")
+    out.append(f"S_CHORE_WAIT='{sc['waitMinutes']}'")
     out.append(f"S_COPILOT_MODEL='{cfg['models']['copilot']}'")
     out.append(f"S_OPENCODE_MODEL='{cfg['models']['opencode']}'")
     out.append(f"S_ADVISOR='{cfg['models']['advisor']}'")

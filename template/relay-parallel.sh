@@ -206,7 +206,7 @@ side_start() {
   [ "$mode" != off ] && [ -n "${TEST_CMD:-}" ] || return 0
   main=${TASK_BUILDER_PROVIDER:-${S_BUILDER_PROVIDER:-codex}}
   if [ "$mode" = low-usage ] && ! provider_near "$main"; then return 0; fi                   # the main builder has enough usage: it goes on alone
-  if provider_near claude; then log "round $round — side lanes skipped: Claude (the dispatcher and reviewer) is close to its limit"; return 0; fi
+  if provider_near claude || ! provider_ready claude; then log "round $round — side lanes skipped: Claude (the dispatcher and reviewer) is close to its limit"; return 0; fi
   for w in $(par_workers); do
     [ "$w" = "$main" ] && continue
     count=$((count + 1)); [ "$count" -le "$max" ] && workers="$workers $w"
