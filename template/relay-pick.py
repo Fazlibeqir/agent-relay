@@ -180,6 +180,30 @@ def parked(repo):
     return ids
 
 
+TRIED_LIMIT = 6
+NOT_FAILED = ("approv", "pend", "supers", "accept")
+
+
+def tried_and_failed(state, task_id):
+    """What was already tried on this task and did not work, so the next builder does not walk into the same dead end: every earlier review that asked for changes
+    (the newest review is listed separately under "review") and AI calls that ended in an error or a timeout. Newest last, at most TRIED_LIMIT."""
+    out = []
+    history = state.get("reviews", {}).get(task_id, [])
+    for review in history[:-1]:
+        note = " ".join(str(review.get("feedback") or review.get("toTry") or "").split())
+        status = str(review.get("status", "")).lower()
+        if note and not status.startswith(NOT_FAILED):
+            out.append("Review %s (build %s) was not accepted: %s" % (review.get("number", "?"), str(review.get("build") or "?")[:10], note[:300]))
+    counts = {}
+    for call in state.get("calls", []):
+        if call.get("task") == task_id and call.get("outcome") in ("error", "timeout"):
+            key = (call.get("provider", "?"), call.get("role", "?"), call["outcome"])
+            counts[key] = counts.get(key, 0) + 1
+    for (provider, role, outcome), n in counts.items():
+        out.append("%s as %s ended in %s %d time%s" % (provider, role, outcome, n, "" if n == 1 else "s"))
+    return out[-TRIED_LIMIT:]
+
+
 def task_snapshot(repo, task):
     state = runtime_state(repo)
     calls = [call for call in state.get("calls", []) if call.get("task") == task["id"]][-3:]
@@ -190,14 +214,18 @@ def task_snapshot(repo, task):
         "version": 1, "task": task["id"], "completion": task["completion"], "testedBuild": evidence.get("head"),
         "attempts": [{k: call.get(k) for k in ("provider", "reportedModel", "requestedModel", "role", "outcome", "afterHead")} for call in calls],
         "review": {k: review.get(k) for k in ("number", "build", "status", "feedback", "capture")},
+        "doNotRepeat": tried_and_failed(state, task["id"]),
         "nextAction": "Prepare or repair the automated review clip; leave HUMAN checks to the owner." if task.get("capturePending") else "Continue the remaining AUTO checks and review feedback.",
     }
     directory = pathlib.Path(repo) / ".relay/handoffs"
     directory.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(handoff, ensure_ascii=False, indent=2)
     (directory / (task["id"] + ".json")).write_text(payload + "\n", encoding="utf-8")
+    tried = handoff["doNotRepeat"]
+    avoid = ("\n\n## Already tried and failed - DO NOT REPEAT" + "\n\n" + "These did not work on this task. Choose a different approach, and say why if you must come back to one." + "\n\n"
+             + "".join("- %s" % line + "\n" for line in tried)) if tried else ""
     head = "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (task["id"], task["title"].replace(" - ", " — ", 1), task["rec"])
-    return head + task["text"] + "\n\n## Relay handoff\n\nPrevious work, not fresh acceptance evidence. Inspect the current checkout and rerun required checks.\n\n```json\n" + payload + "\n```\n"
+    return head + task["text"] + avoid + "\n\n## Relay handoff\n\nPrevious work, not fresh acceptance evidence. Inspect the current checkout and rerun required checks.\n\n```json\n" + payload + "\n```\n"
 
 
 def pick(repo):
