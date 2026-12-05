@@ -44,7 +44,7 @@ function pfDraw(box,d){
         <span style="width:14px">${open?"▾":"▸"}</span><b style="flex:1">${esc(g.label)}</b><span class="mute small">${g.count} program${g.count===1?"":"s"}</span><span style="width:70px;text-align:right">${pfSize(g.mb)}</span></button>
       <div style="margin:4px 0 0 24px">${pfBar(share,false)}</div>
       ${open?`<ul style="list-style:none;margin:8px 0 0 24px;padding:0">${g.programs.slice(0,25).map(p=>`<li class="small" style="display:flex;gap:10px;margin:3px 0"><span style="flex:1">${esc(p.name)}${p.count>1?` <span class="mute">× ${p.count}</span>`:""}</span><span>${pfSize(p.mb)}</span></li>`).join("")}</ul>`:""}</div>`}).join("");
-  box.innerHTML=head+`<div class="grid">${cpu}${mem}${disk}${card}</div>
+  box.innerHTML=head+`<style>.pf-grid{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}.pf-grid .card{margin:0}@media(max-width:560px){.pf-grid{grid-template-columns:1fr}}</style><div class="pf-grid" style="margin-bottom:12px">${cpu}${mem}${disk}${card}</div>
     <div class="card"><b>What this says</b><ul style="margin:6px 0 0;padding-left:18px">${words||'<li class="ok">Nothing is running short right now.</li>'}</ul></div>
     <div class="card"><b>What is running</b><p class="mute small" style="margin:4px 0 8px">Memory used by every program, grouped by who started it. Press a group to see its programs.</p>${rows||'<p class="mute small">No programs found.</p>'}
       <p id="pf-forgotten" class="small" style="margin:10px 0 0"></p></div>`;
