@@ -80,6 +80,13 @@ class Connector(unittest.TestCase):
         self.assertNotIn("usage", w["message"].lower())
         self.assertNotIn("tests", w["title"].lower())
 
+    def test_a_failed_resource_check_names_the_resource(self):
+        w = why("relay started on branch x", "round 2 — choosing next task from tasks/",
+                "builder skips codex: cannot reach the notion resource the project needs (its access check failed). Check the tool again under AIs & settings.",
+                "round 2 — no available independent provider")
+        self.assertEqual(w["kind"], "connector")
+        self.assertIn("notion", w["message"])
+
     def test_an_exhausted_call_budget_offers_a_retry(self):
         w = why("relay started on branch x", "builder skips codex: task call budget reached", "round 2 — no available independent provider")
         self.assertEqual((w["kind"], w["action"]["id"]), ("budget", "retry"))

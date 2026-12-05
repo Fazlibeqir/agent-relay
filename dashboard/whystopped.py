@@ -232,7 +232,8 @@ def diagnose(ctx):
         if wrong:
             m = wrong[-1]
             what = re.search(r"missing capabilities: ([\w, -]+)", m.group(3))
-            needed = what.group(1).strip() if what else "the project's access check"
+            resource = re.search(r"cannot reach the ([\w -]+?) resource", m.group(3))
+            needed = what.group(1).strip() if what else resource.group(1) if resource else "the project's access check"
             return _out("connector", "A connection the task needs is missing", "%s could not work as the %s: %s is not connected, or its check did not pass. No other AI was allowed to take its place." % (name_of(m.group(2)), m.group(1), needed),
                         ctx, stop, tried=tried, action=_act("tab:setup", "Check the connection"))
         if "budget" in text:
