@@ -50,6 +50,8 @@ python "$(dirname "$0")/relay-runtime.py" claim "$worker_pid" || exit 1
 trap 'rm -f "$LOCK/owner.json"; rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 130' INT TERM
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+rotate_log() { [ -f relay-logs.py ] && python relay-logs.py rotate "$LOG" >/dev/null 2>&1; return 0; }      # over 20 MB: copied to relay.log.1.gz (2 kept) and emptied in place
+rotate_log
 
 # shared: usage-limit waits, settings, run/tool_run, fallback builders, builder_run, claude_run (dispatcher/reviewer), codex_pick
 # shellcheck source=relay-lib.sh
@@ -369,6 +371,7 @@ fi
 stalls=0; round=0
 while true; do
   round=$((round + 1))
+  rotate_log
   if [ "$MAX_ROUNDS" -gt 0 ] && [ "$round" -gt "$MAX_ROUNDS" ]; then log "reached MAX_ROUNDS=$MAX_ROUNDS — stopping"; exit 0; fi
 
   if [ "$RESUME_PHASE" = idle ] && [ ! -s "$TASK_FILE" ]; then

@@ -1317,6 +1317,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/tests/stop": return reply(testruns.stop(Handler.relay))
             if path == "/api/leftovers/stop": return reply({"ok": True, **leftovers.stop(body.get("items"))})
             if path == "/api/storage/scan": return reply(storageinfo.state(Handler.relay, rescan=True))
+            if path == "/api/storage/rotate-log":
+                if need_project(): return
+                result = storageinfo.rotate_log(Handler.relay)
+                return reply(result, 200 if result["ok"] else 409)
             if path == "/api/storage/clean":
                 busy = appapi.relay_running(Handler.relay) or testruns.status(Handler.relay).get("state") == "running"
                 result = storageinfo.clean(Handler.relay, body.get("kind"), body.get("names"), busy)

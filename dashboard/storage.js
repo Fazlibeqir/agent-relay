@@ -49,7 +49,12 @@ function sgDraw(box,d){
   else{
     const hint=scanning?'<p class="mute small" role="status" style="margin:0 0 8px">Looking again. What is shown is from the last look.</p>':"";
     const canCopies=r.copies.items.filter(x=>x.removable).length;
+    const lg=d.log||{bytes:0,logMb:0,mb:0,files:[]};
     body=hint+`
+    <div class="card"><b>The relay's log</b>
+      <p class="mute small" style="margin:4px 0 0">The relay writes everything it does to relay.log and the app reads it on every update. Over 20 MB it is packed away on its own (two older copies are kept); here you can do it now.</p>
+      <p style="margin:8px 0 0">relay.log is ${sgSize(lg.logMb||0)}${lg.files&&lg.files.length>1?`, with ${lg.files.length-1} older packed cop${lg.files.length===2?"y":"ies"} (${sgSize(Math.max(0,(lg.mb||0)-(lg.logMb||0)))})`:""}</p>
+      <div class="row2" style="margin-top:8px"><button id="sg-rotate" ${lg.logMb>0?"":"disabled"}>Pack the log away now</button></div></div>
     <div class="card"><b>Leftovers that build themselves again</b>
       <p class="mute small" style="margin:4px 0 0">Throwaway folders the project's checks left behind, over a day old. Safe to clear.</p>
       ${r.safe.items.length?`<p style="margin:8px 0 0">${r.safe.items.length} folder${r.safe.items.length===1?"":"s"}, ${sgSize(r.safe.mb)}</p>
@@ -89,6 +94,7 @@ function sgDraw(box,d){
     wire("#sg-old",()=>{const names=[...SG.sel.old];if(!names.length){SG.msg="Tick the folders to delete first.";sgDraw(box,d);return}
       const mb=r.old.items.filter(x=>SG.sel.old.has(x.name)).reduce((a,x)=>a+x.mb,0),named=r.old.items.filter(x=>SG.sel.old.has(x.name)&&x.mentioned).length;
       sgClean("old",names,`Delete ${names.length} old folder${names.length===1?"":"s"} (${sgSize(mb)})?`,(named?named+" of them "+(named===1?"is":"are")+" still named in the project's notes. ":"")+"This cannot be undone.")});
+    wire("#sg-rotate",async()=>{const res=await post("/api/storage/rotate-log",{});SG.msg=res.ok?"The log was packed away.":(res.error||"Could not pack the log.");await post("/api/storage/scan",{});drawStorageTab()});
     wire("#sg-old-free",()=>{r.old.items.filter(x=>!x.mentioned).forEach(x=>SG.sel.old.add(x.name));sgDraw(box,d)});
   }
 }
