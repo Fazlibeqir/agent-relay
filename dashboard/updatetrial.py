@@ -55,10 +55,17 @@ def load():
     return data if isinstance(data, dict) else None
 
 
+def _write(path, data):
+    """Write a note so a reader never sees half of it: a new file is written beside it, then swapped in."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".%d.tmp" % threading.get_ident())
+    temp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(temp, path)
+
+
 def save(trial):
     try:
-        _updates().mkdir(parents=True, exist_ok=True)
-        _file().write_text(json.dumps(trial), encoding="utf-8")
+        _write(_file(), trial)
     except OSError:
         pass
 
@@ -78,8 +85,7 @@ def bad():
 def _mark_bad(version):
     versions = bad() | {str(version)}
     try:
-        _updates().mkdir(parents=True, exist_ok=True)
-        _bad_file().write_text(json.dumps(sorted(versions)), encoding="utf-8")
+        _write(_bad_file(), sorted(versions))
     except OSError:
         pass
 
@@ -158,6 +164,12 @@ def _set_aside(trial, reason):
     """The new version failed: say so, never offer it again, and delete its downloaded copy."""
     trial.update(status="failed", reason=str(reason)[:200], endedAt=time.time())
     save(trial)
+    try:
+        import crashreport
+        crashreport.record("update", ("Version %s failed its first start, so it was set aside and %s was kept." + chr(10) + "%s")
+                           % (trial.get("version", ""), (trial.get("previous") or {}).get("version", ""), reason))
+    except Exception:
+        pass
     _mark_bad(trial.get("version", ""))
     try:
         shutil.rmtree(str(_updates() / ("v" + str(trial.get("version", "")))), ignore_errors=True)

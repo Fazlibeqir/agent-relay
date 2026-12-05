@@ -31,6 +31,8 @@ import liveactivity
 import testruns
 import testsinfo
 import storageinfo
+import crashreport
+import inbox
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
 RED = re.compile(r"baseline tests FAIL|suite (FAIL|failed)|graphics FAIL|timed out|exited with rc|usage limit|dispatcher failed|"
@@ -1096,7 +1098,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply({"ok": True})
             if path == "/api/open-external":
                 url = str(body.get("url", ""))
-                if url.rstrip("/") not in EXTERNAL_OK and not re.fullmatch(r"https://login\.tailscale\.com/[A-Za-z0-9/?&=._%-]+", url):
+                if url.rstrip("/") not in EXTERNAL_OK and not re.fullmatch(r"https://login\.tailscale\.com/[A-Za-z0-9/?&=._%-]+", url) and not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/issues/\d+", url):
                     return reply({"ok": False, "error": "not allowed"}, 400)
                 import webbrowser; webbrowser.open(url); return reply({"ok": True})
             if path == "/api/pick-folder": return reply(appapi.pick_folder(body.get("title", "Choose a folder")))
@@ -1263,6 +1265,12 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/speech/live/stop": return reply(speech.LIVE.stop())
             if path == "/api/speech/live/mute": return reply(speech.LIVE.mute(bool(body.get("on"))))
             if path == "/api/speech/whisper/install": return reply(speech.whisper_install())
+            if path == "/api/reports/github":
+                report = crashreport.get(body.get("id", ""))
+                if not report: return reply({"ok": False, "error": "That report is gone."}, 404)
+                import webbrowser; webbrowser.open(crashreport.issue_url(report)); crashreport.mark_sent(report["id"])      # opens a filled-in page; the person presses Submit
+                return reply({"ok": True})
+            if path == "/api/reports/remove": return reply({"ok": crashreport.remove(body.get("id", ""))})
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
@@ -1372,6 +1380,9 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/tests/options":
                 if self.relay is None: return reply({"project": False})
                 return reply({"project": True, "config": testruns.config(self.relay), "tests": sorted(set(testruns.discover(self.relay)) | set(testsinfo.known_tests(self.relay)))})
+            if p == "/api/reports": return reply({"reports": crashreport.listing()})
+            if p == "/api/inbox": return reply(inbox.issues(self.relay) if self.relay else {"ok": True, "repo": "", "items": [], "note": "Choose a project first."})
+            if p == "/reports.js": return self._send(200, (HERE / "reports.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/storage": return reply(storageinfo.state(self.relay) if self.relay else {"project": False})
             if p == "/storage.js": return self._send(200, (HERE / "storage.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/tests/run": return reply(testruns.status(self.relay) if self.relay else {"state": "none"})
@@ -1495,6 +1506,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f.read_text(encoding="utf-8", errors="replace") if f.exists() else "No digest yet.", "text/plain; charset=utf-8")
         except Exception as ex:
             updatetrial.note_error("%s: %s" % (type(ex).__name__, ex))        # an error in a new version's first minute makes it step aside
+            import traceback; crashreport.record("server", traceback.format_exc())         # kept on this computer so it can be reported
             return reply({"error": str(ex)}, 500)
         self._send(404, "not found", "text/plain")
 

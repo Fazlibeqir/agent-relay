@@ -21,7 +21,7 @@ def unblock_download():
             except OSError: pass
 
 
-import about, appmenu, appapi, appupdate, osops, server, updatetrial, watchdog
+import about, appmenu, appapi, appupdate, crashreport, osops, server, updatetrial, watchdog
 
 ASSETS = base / "assets"
 SPLASH = """<!doctype html><meta charset="utf-8"><title>Agent Relay</title>
@@ -167,6 +167,7 @@ def run_window(url):
 
 def main(args):
     if "--port" not in args: args += ["--port", str(free_port(8765))]
+    crashreport.install_hooks()                     # an error nothing else catches is kept as a cleaned note the person can choose to report
     srv, options = server.setup(args)
     server.Handler.on_open_project = open_project_window if not options.open and not os.environ.get("AGENT_RELAY_NO_WINDOW") else None
     url = f"http://{options.host}:{srv.server_port}/"
@@ -223,6 +224,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except BaseException as error:                  # a new version that dies while starting: put the old one back
+        import traceback
+        crashreport.record("startup", traceback.format_exc())
         updatetrial.startup_failed(repr(error))
         raise
     if code:
