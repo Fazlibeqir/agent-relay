@@ -57,6 +57,8 @@ source "$(dirname "$0")/relay-lib.sh"
 # parallel mode (settings: "mode": "parallel"); the file is optional, a project without it always runs one task at a time
 # shellcheck source=relay-parallel.sh
 [ -f "$(dirname "$0")/relay-parallel.sh" ] && source "$(dirname "$0")/relay-parallel.sh"
+# shellcheck source=relay-chores.sh
+[ -f "$(dirname "$0")/relay-chores.sh" ] && source "$(dirname "$0")/relay-chores.sh"
 
 TEST_CMD="${TEST_CMD:-$(python -c "import json;print(json.load(open('relay.project.json')).get('testCommand',''))" 2>/dev/null)}"
 
@@ -408,6 +410,8 @@ while true; do
       log "round $round — $BUILDER_DESC"
       log "round $round — $task — $BUILDER_WHO building"
       before=$(git rev-parse HEAD)
+      if declare -F side_start >/dev/null; then side_start; fi        # idle builders may take other tasks meanwhile (settings: sideLanes)
+      if declare -F chore_start >/dev/null; then chore_start; fi      # and the ones left over do small chores (settings: spareChores)
       builder_run "${BUILD_PROMPT/"$BUILD_ROLE_DEFAULT"/"$(role_text builder "$BUILD_ROLE_DEFAULT")"}
 $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocked "Builder could not finish $task"; exit 1; }
       builder_said=$(tail -n 40 <<<"$LAST_OUT")
@@ -443,4 +447,6 @@ $(python relay-pick.py req prompt | tr -d '\r')" || { relay_runtime event blocke
     stalls=$((stalls + 1)); log "no new commits from the builder this round ($stalls of $MAX_STALLS)"
     if [ "$stalls" -ge "$MAX_STALLS" ]; then log "stalled: $MAX_STALLS rounds in a row without a new commit — stopping"; exit 2; fi
   else stalls=0; fi
+  if declare -F chore_finish >/dev/null; then chore_finish; fi
+  if declare -F side_finish >/dev/null; then side_finish; fi        # after the stall count: merging a side lane changes before/after
 done

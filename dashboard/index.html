@@ -1525,7 +1525,7 @@ async function loadSettings(){
   window.SETDIRTY=false;{const n=$("#setdirty");if(n)n.textContent=""}
   const models=get("/api/models",3000).catch(()=>null);
   let s;try{s=await get("/api/settings")}catch(error){$("#setform").textContent="Settings could not load. Press Reload to retry.";return}
-  SET=s;if(s.error){$("#setform").textContent=s.error;return}const e=s.effective;
+  SET=s;if(s.error){$("#setform").textContent=s.error;return}const e=s.effective;const sideLanes=e.sideLanes||{},spareChores=e.spareChores||{};
   const catalog=await models;
   CAT=catalog||CAT||Object.fromEntries(s.providers.map(p=>[p,{models:[],efforts:[]}]));
   for(const p of s.providers){if(!CAT[p])CAT[p]={models:[],efforts:[]}}
@@ -1552,7 +1552,11 @@ async function loadSettings(){
      row("Work mode","In parallel, the dispatcher gives different tasks to different builders at the same time. Merging, testing and review still go one at a time. This one saves as soon as you pick it.",
        `<label><input type="radio" name="wmode" value="serial"${e.mode!=="parallel"?" checked":""}> One task at a time</label><label><input type="radio" name="wmode" value="parallel"${e.mode==="parallel"?" checked":""}> In parallel</label><span class="mute small" id="wmodemsg" role="status"></span>`)
      +row("Builders in parallel","Which AIs may build at the same time. Claude plans and reviews; it does not build in parallel.",
-       ["codex","copilot","opencode"].map(p=>`<label><input type="checkbox" id="pw_${p}"${((e.parallel||{}).workers||[]).includes(p)?" checked":""}> ${p}</label>`).join("")),true)
+       ["codex","copilot","opencode"].map(p=>`<label><input type="checkbox" id="pw_${p}"${((e.parallel||{}).workers||[]).includes(p)?" checked":""}> ${p}</label>`).join(""))
+     +row("Spare builders","While one builder works a task, the other builders above may take other tasks at the same time (only in parallel mode). Their work is merged, tested and reviewed one at a time after the main task.",
+       `<select id="sl_mode" aria-label="When spare builders take tasks">${[["low-usage","Only when the main builder is low on usage"],["always","Whenever a builder is idle"],["off","Never"]].map(([v,l])=>`<option value="${v}"${(sideLanes.mode||"low-usage")===v?" selected":""}>${l}</option>`).join("")}</select><label>Most at once <select id="sl_max" aria-label="Most spare builders at once">${nums([1,2,3],sideLanes.max??2)}</select></label><label>Stop after <select id="sl_wait" aria-label="Minutes a spare builder may work">${nums([15,30,60,120,240],sideLanes.waitMinutes??60,mins)}</select></label>`)
+     +row("Chores for idle AIs","An AI with nothing to do works in an empty scratch folder (it cannot change your project) while another builds. Drafts are saved under .relay/chores and the notes of rejected tasks; nothing is posted anywhere unless you tick the last box.",
+       `<label><input type="checkbox" id="sc_on"${(spareChores.mode||"on")!=="off"?" checked":""}> Do chores</label><label><input type="checkbox" id="sc_issues"${spareChores.issues!==false?" checked":""}> Draft replies to open GitHub issues (needs gh signed in)</label><label><input type="checkbox" id="sc_rejected"${spareChores.rejected!==false?" checked":""}> Second opinion on rejected tasks</label><label><input type="checkbox" id="sc_post"${spareChores.postComments?" checked":""}> Post the drafts as comments on GitHub (public)</label>`),true)
    +sec("backups","Backups and limits","what happens when an AI is busy or running out",
      row("Builder backups","Used when the builder is out of usage or close to it.",["copilot","opencode","codex"].map(f=>`<label><input type="checkbox" id="fb_${f}"${e.fallbackBuilders.includes(f)?" checked":""}> ${f}</label>`).join(""))
      +backups("dispatcher","Dispatcher backups","Take over picking tasks, in the order shown.")
@@ -1630,6 +1634,8 @@ async function saveSettings(){
   body.limits=Object.fromEntries(Array.from(document.querySelectorAll("[data-limit]")).map(input=>[input.dataset.limit,Number(input.value)]));
   body.models=Object.assign({},(SET.file&&SET.file.models)||{},{copilot:$("#fm_copilot").value,opencode:$("#fm_opencode").value,advisor:$("#fm_advisor").value});
   body.parallel={workers:["codex","copilot","opencode"].filter(p=>$("#pw_"+p)&&$("#pw_"+p).checked)};
+  body.sideLanes={mode:$("#sl_mode").value,max:parseInt($("#sl_max").value,10),waitMinutes:parseInt($("#sl_wait").value,10)};
+  body.spareChores={mode:$("#sc_on").checked?"on":"off",issues:$("#sc_issues").checked,rejected:$("#sc_rejected").checked,postComments:$("#sc_post").checked,max:((SET.effective||{}).spareChores||{}).max||1,waitMinutes:((SET.effective||{}).spareChores||{}).waitMinutes||15};
   body.maxRepairs=parseInt($("#maxrepairs").value,10);body.maxTaskRounds=parseInt($("#maxrounds").value,10);body.maxStalls=parseInt($("#maxstalls").value,10);body.waitOnLimitMinutes=parseInt($("#waitlimit").value,10);
   const jp=$("#p_judge").value;body.approvals={mode:document.querySelector("[name=apmode]:checked").value,autoSecrets:$("#ap_secrets").checked,judge:{provider:jp,model:(jp==="reviewer"||$("#m_judge").disabled)?"auto":($("#m_judge").value||"auto"),effort:(jp==="reviewer"||$("#e_judge").disabled)?"auto":($("#e_judge").value||"auto")}};
   body.solo=!!$("#solo").checked;
