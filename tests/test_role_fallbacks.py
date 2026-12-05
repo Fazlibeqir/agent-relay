@@ -200,6 +200,38 @@ limit_sleep() { echo unexpected-sleep; exit 89; }
         self.assertEqual(self.calls(), ["claude", "opencode"])
         self.assertIn("missing capabilities: notion", (self.folder / "harness.log").read_text())
 
+    def board_fixture(self, **checked):
+        """A project whose reviewer needs the Notion board: each tool's check result is recorded as given (True / False; missing means never checked)."""
+        from appapi import runtime_for
+
+        shutil.copyfile(TEMPLATE / "relay-runtime.py", self.folder / "relay-runtime.py")
+        subprocess.run(["git", "init", "-q", str(self.folder)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.folder), "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "fixture"], check=True, capture_output=True)
+        (self.folder / "relay.project.json").write_text(json.dumps({"connectorChecks": {"notion": {
+            "resource": "https://notion.example/board", "expect": "Project X board", "roles": ["reviewer"]}}}), encoding="utf-8")
+        runtime = runtime_for(self.folder)
+        for tool, passed in checked.items():
+            runtime.record_connector(tool, self.bin / tool, "notion", passed)
+        return runtime
+
+    def test_quota_failure_hands_the_review_to_the_backup_that_can_read_the_board(self):
+        self.board_fixture(claude=True, copilot=False, opencode=True)
+        result = self.run_shell('claude_run reviewer "review"')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), ["claude", "opencode"])
+        log = (self.folder / "harness.log").read_text()
+        self.assertIn("reviewer skips copilot: cannot reach the notion resource", log)
+        self.assertNotIn("skips opencode", log)
+
+    def test_quota_failure_with_no_backup_that_can_read_the_board_says_why_and_waits(self):
+        self.board_fixture(claude=True, copilot=False, opencode=False)
+        result = self.run_shell('claude_run reviewer "review"')
+        self.assertEqual(result.returncode, 89, result.stdout + result.stderr)          # no backup qualified, so it waits for Claude's limit to reset
+        self.assertEqual(self.calls(), ["claude"])
+        log = (self.folder / "harness.log").read_text()
+        for tool in ("copilot", "opencode"):
+            self.assertIn("reviewer skips %s: cannot reach the notion resource" % tool, log)
+
     def test_real_runner_falls_back_when_review_model_is_unreported(self):
         shutil.copyfile(TEMPLATE / "relay-runtime.py", self.folder / "relay-runtime.py")
         subprocess.run(["git", "init", "-q", str(self.folder)], check=True, capture_output=True)

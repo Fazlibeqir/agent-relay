@@ -296,6 +296,65 @@ class Runtime:
         data["tools"][provider] = {"launcher": signature, "passed": passed, "at": time.time()}
         atomic_json(self.directory / "project-access.json", data)
 
+    def connector_checks(self):
+        """Connector resources the project wants checked: relay.project.json "connectorChecks": {"notion": {"resource": "<page or board address>", "expect": "<text that is on it>",
+        "roles": ["dispatcher", "reviewer"], "readTools": ["<read-only tool permission names for Claude Code>"]}}. Only well-formed entries count; "roles" defaults to the dispatcher and the reviewer."""
+        checks = read_json(self.root / "relay.project.json", {}).get("connectorChecks")
+        out = {}
+        if not isinstance(checks, dict):
+            return out
+        for capability, spec in checks.items():
+            if not isinstance(capability, str) or not SAFE_ID.fullmatch(capability) or not isinstance(spec, dict):
+                continue
+            resource, expect = spec.get("resource"), spec.get("expect")
+            if not isinstance(resource, str) or not resource.strip() or not isinstance(expect, str) or not expect.strip():
+                continue
+            roles = spec.get("roles")
+            roles = [r for r in roles if r in ("dispatcher", "builder", "reviewer")] if isinstance(roles, list) else ["dispatcher", "reviewer"]
+            tools = spec.get("readTools")
+            tools = [t for t in tools if isinstance(t, str) and re.fullmatch(r"[A-Za-z0-9_.*:-]{1,120}", t)][:12] if isinstance(tools, list) else []
+            out[capability] = {"resource": resource.strip()[:500], "expect": expect.strip()[:200], "roles": roles, "readTools": tools}
+        return out
+
+    @synchronized
+    def record_connector(self, provider, executable, capability, passed):
+        signature = launcher_signature(executable)
+        if signature is None:
+            raise ValueError("The AI tool's launcher is no longer available.")
+        data = self.project_access()
+        data.setdefault("connectors", {}).setdefault(provider, {})[capability] = {"launcher": signature, "passed": bool(passed), "at": time.time()}
+        atomic_json(self.directory / "project-access.json", data)
+
+    def connector_status(self, provider, capability, executable=None, data=None):
+        """passed / failed / unchecked for one AI tool reaching one connector resource. A changed or replaced launcher means unchecked again."""
+        data = self.project_access() if data is None else data
+        entry = ((data.get("connectors") or {}).get(provider) or {}).get(capability)
+        if not entry:
+            return "unchecked"
+        launcher = entry["launcher"]
+        if launcher_signature(launcher["path"]) != launcher:
+            return "unchecked"
+        if executable and launcher_key(executable) != launcher_key(launcher["path"]):
+            return "unchecked"
+        return "passed" if entry["passed"] else "failed"
+
+    @synchronized
+    def record_tests(self, command, passed, detail=""):
+        data = self.project_access()
+        data["tests"] = {"command": command, "passed": bool(passed), "at": time.time(), "detail": str(detail)[:300]}
+        atomic_json(self.directory / "project-access.json", data)
+
+    def tests_status(self, data=None):
+        """The project's test command as {configured, command, status, detail}: unchecked again when the command was changed since it was checked."""
+        data = self.project_access() if data is None else data
+        command = str(read_json(self.root / "relay.project.json", {}).get("testCommand") or "").strip()
+        entry = data.get("tests")
+        if not command:
+            return {"configured": False, "command": "", "status": "unchecked", "detail": ""}
+        if not entry or entry.get("command") != command:
+            return {"configured": True, "command": command, "status": "unchecked", "detail": ""}
+        return {"configured": True, "command": command, "status": "passed" if entry["passed"] else "failed", "detail": entry.get("detail", "")}
+
     def access_status(self, provider, executable=None, data=None):
         data = self.project_access() if data is None else data
         entry = data["tools"].get(provider)
@@ -321,6 +380,7 @@ class Runtime:
         required = set(project.get("requiredCapabilities", {}).get(role, ["repository", "shell"]))
         if os.environ.get("RELAY_NOTION_BOARD") == "1" and role in ("dispatcher", "reviewer"):
             required.add("notion")
+        required.update(name for name, spec in self.connector_checks().items() if role in spec["roles"])
         current = self.root / "CURRENT_TASK.md"
         if current.exists():
             for line in current.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -330,23 +390,63 @@ class Runtime:
             raise ValueError("Invalid required capability")
         return required
 
+    def blocker(self, role, provider):
+        """Why this AI tool may not take this role in this project (what it can reach and what the settings allow), or "" when nothing stops it. Budgets and limits are not looked at."""
+        cfg = self.config()
+        capabilities = set(cfg.get("capabilities", {}).get(provider, DEFAULT_CAPABILITIES.get(provider, [])))
+        access = self.project_access()
+        checks = self.connector_checks()
+        executable = os.environ.get("RELAY_ACCESS_CLI")
+        required = self.requirements(role)
+        for name in sorted(required & set(checks)):
+            found = self.connector_status(provider, name, executable, access)
+            if found == "failed":
+                return "cannot reach the %s resource the project needs (its access check failed). Check the tool again under AIs & settings." % name
+            if found == "passed":
+                capabilities.add(name)                      # reaching the real resource was shown, so the setting need not say so
+        missing = required - capabilities
+        if missing:
+            return "missing capabilities: " + ", ".join(sorted(missing))
+        allowed = ((cfg.get("providerLimits") or {}).get(provider) or {}).get("allowedRoles") if isinstance(cfg.get("providerLimits"), dict) else None
+        if isinstance(allowed, list) and allowed and role not in allowed:
+            return "%s is limited to %s in the settings" % (provider, ", ".join(allowed))
+        if role in ("dispatcher", "builder", "reviewer"):
+            status = self.access_status(provider, executable, access)
+            if status == "failed":
+                return "project access check failed. Check the tool again under AIs & settings."
+            if access["checkedOnly"] and status != "passed":
+                return "this project requires a passing AI access check"
+            for name in sorted(required & set(checks)):
+                found = self.connector_status(provider, name, executable, access)
+                if access["checkedOnly"] and found != "passed":
+                    return "this project requires a passing %s access check" % name
+        return ""
+
+    def routing(self, providers=None):
+        """What the access checks and settings say for every role and AI tool: [{role, provider, status, reason}] with status passed / failed / unchecked.
+        failed = something stops the tool from taking the role (reason says what); unchecked = nothing stops it but its access was never shown."""
+        access = self.project_access()
+        checks = self.connector_checks()
+        executable = os.environ.get("RELAY_ACCESS_CLI")
+        out = []
+        for role in ("dispatcher", "builder", "reviewer"):
+            for provider in providers or PROVIDERS:
+                reason = self.blocker(role, provider)
+                if reason:
+                    status = "unchecked" if reason.startswith("this project requires a passing") else "failed"
+                else:
+                    needed = [self.access_status(provider, executable, access)]
+                    needed += [self.connector_status(provider, n, executable, access) for n in sorted(self.requirements(role) & set(checks))]
+                    status = "passed" if all(x == "passed" for x in needed) else "unchecked"
+                out.append({"role": role, "provider": provider, "status": status, "reason": reason})
+        return out
+
     def eligible(self, role, provider, model, now=None):
         now = time.time() if now is None else now
         cfg = self.config()
-        capabilities = cfg.get("capabilities", {}).get(provider, DEFAULT_CAPABILITIES.get(provider, []))
-        missing = self.requirements(role) - set(capabilities)
-        if missing:
-            return False, "missing capabilities: " + ", ".join(sorted(missing))
-        allowed = ((cfg.get("providerLimits") or {}).get(provider) or {}).get("allowedRoles") if isinstance(cfg.get("providerLimits"), dict) else None
-        if isinstance(allowed, list) and allowed and role not in allowed:
-            return False, "%s is limited to %s in the settings" % (provider, ", ".join(allowed))
-        if role in ("dispatcher", "builder", "reviewer"):
-            access = self.project_access()
-            status = self.access_status(provider, os.environ.get("RELAY_ACCESS_CLI"), access)
-            if status == "failed":
-                return False, "project access check failed. Check the tool again under AIs & settings."
-            if access["checkedOnly"] and status != "passed":
-                return False, "this project requires a passing AI access check"
+        reason = self.blocker(role, provider)
+        if reason:
+            return False, reason
         state = self.state()
         if role == "reviewer" and state.get("phase") == "notion-review-in-flight":
             return False, "the previous Notion review may have updated the board"
@@ -960,7 +1060,7 @@ def main():
     parser.add_argument("--root", default=".")
     parser.add_argument("--build", default="")
     parser.add_argument("action", choices=["eligible", "begin", "finish", "checkpoint", "resume", "guard", "restore", "summary", "event", "claim", "artifact",
-                                          "board-ready", "board-resume", "board-check", "board-reconcile"])
+                                          "board-ready", "board-resume", "board-check", "board-reconcile", "routing"])
     parser.add_argument("args", nargs="*")
     opts = parser.parse_args()
     runtime = Runtime(opts.root)
@@ -983,6 +1083,7 @@ def main():
         elif opts.action == "guard": runtime.guard_review(args[0])
         elif opts.action == "restore": runtime.restore_review()
         elif opts.action == "summary": print(json.dumps(runtime.summary()))
+        elif opts.action == "routing": print(json.dumps(runtime.routing()))
         elif opts.action == "event":
             runtime.emit(args[0], args[1])
         return 0
