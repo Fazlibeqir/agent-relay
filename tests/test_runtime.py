@@ -223,6 +223,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((self.root / "CURRENT_TASK.md").read_bytes(), before)
         self.assertEqual(self.runtime.board_resume("headless\ngraphics"), "idle")
 
+    def test_interrupted_notion_review_whose_note_reached_the_queue_is_not_repeated(self):
+        self.board_ready()
+        self.runtime.board_ready("T01 — Test", "headless\ngraphics", 0, 0)
+        call = self.runtime.begin("reviewer", "claude", "claude-sonnet-test", "relay-live-claude.log")
+        (self.root / "PLAYTEST_QUEUE.md").write_text("T01 — Test — Open the menu and press Play.\n", encoding="utf-8")      # the reviewer wrote its note, then the run was cut off
+        self.assertEqual(self.runtime.board_resume("headless\ngraphics"), "idle")
+        state = self.runtime.state()
+        self.assertEqual(state["phase"], "idle")
+        self.assertNotIn("boardReviewCall", state)
+        self.assertEqual(next(c for c in state["calls"] if c["id"] == call)["outcome"], "interrupted")
+        self.assertTrue(any("already reached the board" in e["message"] for e in state["events"]))
+        self.assertEqual(state["reviews"]["T01"][0]["toTry"], "Open the menu and press Play.")
+
     def test_notion_review_completion_validates_test_evidence(self):
         self.board_ready()
         self.runtime.board_ready("T01 — Test", "headless\ngraphics", 0, None)

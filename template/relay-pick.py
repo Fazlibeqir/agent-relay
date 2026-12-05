@@ -170,9 +170,22 @@ def load(repo):
     return tasks
 
 
+def waiting_lanes(repo):
+    """Tasks whose parallel lane is recorded as finished or waiting for the person's decision (.relay/lanes): merged or decided first, never built a second time."""
+    found = set()
+    for path in (pathlib.Path(repo) / ".relay" / "lanes").glob("T*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if record.get("stage") in ("built", "integrating") or (record.get("decision") or {}).get("needed"):
+            found.add(path.stem)
+    return found
+
+
 def parked(repo):
     q = repo / "PLAYTEST_QUEUE.md"
-    ids = set()
+    ids = waiting_lanes(repo)
     if q.exists():
         for l in q.read_text(encoding="utf-8", errors="replace").splitlines():
             m = re.match(r"^(T\d+[a-z]?)\b.*NEEDS OWNER", l)
@@ -392,7 +405,8 @@ def req_command(a, repo="."):
              "createdAt": time.strftime("%Y-%m-%d %H:%M:%S"), "executed": False}
         _req_save(repo, r); print(rid)
     elif sub == "pending":
-        print(sum(1 for f in _req_files(repo) if (_req_load(f) or {}).get("status") == "pending"))
+        # a parked lane waits for its decision without holding up the rest of the run (the relay never waits on it)
+        print(sum(1 for f in _req_files(repo) if (_req_load(f) or {}).get("status") == "pending" and (_req_load(f) or {}).get("type") != "lane-changes"))
     elif sub == "take":     # decided but not yet carried out: one JSON object per line
         for f in _req_files(repo):
             r = _req_load(f)

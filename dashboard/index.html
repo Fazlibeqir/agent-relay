@@ -1068,6 +1068,7 @@ async function changeProjectAccess(action,fields,control){
 const REQ_TEXT={
   "commit-sensitive":r=>({title:"The AI wants to save secret-looking files in your project's history",risk:"These files may contain passwords, keys or tokens. Once saved in git they are hard to remove and travel with the project if you ever upload it.",yes:"Accept: save them",no:"Deny: never save them (they are added to .gitignore)"}),
   "push":r=>({title:"The AI wants to upload (push) your work to your online repository",risk:"This sends the work branch to the online copy. It never touches main and is never forced.",yes:"Accept: push it",no:"Deny: keep it on this computer"}),
+  "lane-changes":r=>({title:"A parallel build was interrupted and its files changed afterwards",risk:"The relay saved the finished build, but files in its work folder are different now. Accept keeps the changed files and merges the build (it is still tested and reviewed). Deny throws that work folder away and the task is built again from scratch.",yes:"Accept: keep the changes",no:"Deny: discard this build"}),
   "other":r=>({title:"The AI is asking for permission",risk:"It stopped instead of doing this on its own. If you accept, it is told it may; if you deny, it is told to find another way.",yes:"Accept",no:"Deny"})};
 function renderRequests(list){
   const pend=list.filter(r=>r.status==="pending");document.title=(pend.length?"("+pend.length+") ":"")+"Agent Relay";
