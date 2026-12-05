@@ -26,7 +26,7 @@ When the app ends (window closed, Quit app, the update restart), `appexit.py` st
 
 `relay.log` once reached 181 MB in a real project and the app reads it on every status check. `template/relay-logs.py` now packs it away: over 20 MB it is
 copied into `relay.log.1.gz` (the older copy moves to `.2.gz`, anything older is deleted) and then emptied **in place**. It is never renamed, because the relay
-appends with `>>` and `tee -a` and Windows cannot rename a file a worker still holds open. Lines written during the copy are copied too. At most three files remain.
+appends with `>>` and `tee -a` and Windows cannot rename a file a worker still holds open. Lines written during the copy are copied too. One window cannot be closed without the writers' help: a line appended in the instant between the last size check and the emptying is lost. The relay rotates at the start of a round, when none of its own workers is writing, so nothing is lost there; the Storage tab's button while the relay runs can, rarely, lose a line. At most three files remain.
 The relay does this when it starts and at the start of every round (after Update Relay copies the new script); the Storage tab's **Pack the log away now** does it on
 request, also while the relay runs. Measured on the Project X relay: only `relay.log` was large; `state.json` (384 KB) holds no provider output and the live call logs
 are under 1 MB, so nothing else needed a cap.
