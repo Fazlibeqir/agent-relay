@@ -14,7 +14,7 @@ Task file shape (the planner writes it):
 Rules: explicit owner priorities come first, then unfinished started tasks, then untouched tasks in id order. A task waits for the person only after
 its AUTO gates pass and its current review has footage. Missing clips remain automatic work. Genuine NEEDS OWNER blockers are skipped.
 """
-import functools, hashlib, json, math, pathlib, re, sys
+import functools, hashlib, json, math, pathlib, re, subprocess, sys
 
 GATE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*(.*)$")
 HUMAN = re.compile(r"^\**\s*(human|owner)\b", re.I)
@@ -204,17 +204,91 @@ def tried_and_failed(state, task_id):
     return out[-TRIED_LIMIT:]
 
 
+BRIEF_VERSION = 2
+CONSTRAINT_HEADING = re.compile(r"^#{2,4}\s*(constraints?|rules|out of scope|non-goals?|do not|must not)\b", re.I)
+
+
+def relative(repo, value):
+    """A path as the brief stores it: relative to the project with forward slashes, so another checkout can use it. A path outside the project keeps only its name."""
+    if not value: return None
+    text = str(value).replace("\\", "/")
+    for base in {str(pathlib.Path(repo)), str(pathlib.Path(repo).resolve())}:
+        root = base.replace(chr(92), "/").rstrip("/") + "/"
+        if text.lower().startswith(root.lower()): return text[len(root):]
+    return text.rsplit("/", 1)[-1] if re.match(r"^([A-Za-z]:)?/", text) else text
+
+
+def open_gates(text, limit=10):
+    """The automatic checks still open: the work that remains."""
+    out = []
+    for line in text.splitlines():
+        match = GATE.match(line)
+        body = match[2].replace("**", "").strip() if match else ""
+        if match and match[1] == " " and not HUMAN.match(body): out.append(body[:160])
+    return out[:limit]
+
+
+def constraints(text, limit=8):
+    """The bullet lines under a Constraints / Rules / Out of scope heading of the task file."""
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("#"): inside = bool(CONSTRAINT_HEADING.match(line)); continue
+        if inside and re.match(r"^\s*[-*]\s+\S", line) and not GATE.match(line): out.append(re.sub(r"^\s*[-*]\s+", "", line).strip()[:200])
+    return out[:limit]
+
+
+def head_commit(repo):
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        return out.stdout.strip() or None if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def prior_brief(repo, task_id):
+    try:
+        data = json.loads((pathlib.Path(repo) / ".relay/handoffs" / (task_id + ".json")).read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def evidence_state(repo, task, state, prior, commit, task_hash):
+    """The tests' evidence for this task and whether it still fits: stale when the build moved on or the task file changed since it was recorded."""
+    mine = state.get("evidence", {}) if state.get("task") == task["id"] else {}
+    old = prior.get("evidence") if isinstance(prior.get("evidence"), dict) else {}
+    build = mine.get("head") or old.get("build")
+    log = relative(repo, mine.get("log")) if mine.get("log") else old.get("log")
+    why = ""
+    if build and commit and build != commit: why = "the project has changed since these tests ran"
+    elif prior.get("taskHash") and prior["taskHash"] != task_hash: why = "the task file changed since this brief was written"
+    return {"build": build, "log": log, "stale": bool(why), "why": why} if (build or log) else {"build": None, "log": None, "stale": False, "why": ""}
+
+
 def task_snapshot(repo, task):
     state = runtime_state(repo)
-    calls = [call for call in state.get("calls", []) if call.get("task") == task["id"]][-3:]
+    prior = prior_brief(repo, task["id"])
+    all_calls = [call for call in state.get("calls", []) if call.get("task") == task["id"]]
+    calls = all_calls[-3:]
     history = state.get("reviews", {}).get(task["id"], [])
     review = history[-1] if history else {}
     evidence = state.get("evidence", {}) if state.get("task") == task["id"] else {}
+    commit, task_hash = head_commit(repo), hashlib.sha256(task["text"].encode("utf-8")).hexdigest()[:16]
+    carried = not all_calls and not history and bool(prior.get("attempts") or prior.get("review") or prior.get("doNotRepeat"))   # another checkout or a restart: the saved brief is all there is
+    changed = []
+    for call in all_calls:
+        for name in call.get("changedFiles") or []:
+            if name not in changed: changed.append(name)
     handoff = {
-        "version": 1, "task": task["id"], "completion": task["completion"], "testedBuild": evidence.get("head"),
-        "attempts": [{k: call.get(k) for k in ("provider", "reportedModel", "requestedModel", "role", "outcome", "afterHead")} for call in calls],
-        "review": {k: review.get(k) for k in ("number", "build", "status", "feedback", "capture")},
-        "doNotRepeat": tried_and_failed(state, task["id"]),
+        "version": BRIEF_VERSION, "task": task["id"], "goal": task["title"], "taskFile": "tasks/%s.md" % task["id"], "taskHash": task_hash, "completion": task["completion"],
+        "constraints": constraints(task["text"]), "openGates": open_gates(task["text"]), "commit": commit, "testedBuild": evidence.get("head"),
+        "evidence": evidence_state(repo, task, state, prior, commit, task_hash),
+        "lastStage": ("%s %s: %s" % (all_calls[-1].get("provider"), all_calls[-1].get("role"), all_calls[-1].get("outcome"))) if all_calls else prior.get("lastStage", "not started"),
+        "changedFiles": [relative(repo, n) for n in (changed if all_calls else prior.get("changedFiles", []))][-40:],
+        "attempts": [{k: call.get(k) for k in ("provider", "reportedModel", "requestedModel", "role", "outcome", "afterHead")} for call in calls] if not carried else prior.get("attempts", []),
+        "review": {k: review.get(k) for k in ("number", "build", "status", "feedback", "capture")} if not carried else prior.get("review", {}),
+        "doNotRepeat": tried_and_failed(state, task["id"]) if not carried else prior.get("doNotRepeat", []),
+        "carried": carried,
         "nextAction": "Prepare or repair the automated review clip; leave HUMAN checks to the owner." if task.get("capturePending") else "Continue the remaining AUTO checks and review feedback.",
     }
     directory = pathlib.Path(repo) / ".relay/handoffs"
@@ -224,8 +298,10 @@ def task_snapshot(repo, task):
     tried = handoff["doNotRepeat"]
     avoid = ("\n\n## Already tried and failed - DO NOT REPEAT" + "\n\n" + "These did not work on this task. Choose a different approach, and say why if you must come back to one." + "\n\n"
              + "".join("- %s" % line + "\n" for line in tried)) if tried else ""
+    ev = handoff["evidence"]
+    stale = ("\n\nThe earlier test evidence (%s) is STALE: %s. Run the checks again before relying on it." % (ev.get("log") or "no log", ev["why"])) if ev.get("stale") else ""
     head = "tasks/%s.md\n%s\nRECOMMENDED_AI: %s\n\n" % (task["id"], task["title"].replace(" - ", " — ", 1), task["rec"])
-    return head + task["text"] + avoid + "\n\n## Relay handoff\n\nPrevious work, not fresh acceptance evidence. Inspect the current checkout and rerun required checks.\n\n```json\n" + payload + "\n```\n"
+    return head + task["text"] + avoid + "\n\n## Relay handoff\n\nPrevious work, not fresh acceptance evidence. Inspect the current checkout and rerun required checks." + stale + "\n\n```json\n" + payload + "\n```\n"
 
 
 def pick(repo):
