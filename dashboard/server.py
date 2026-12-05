@@ -26,6 +26,7 @@ import copilot_usage as copilot_quota
 import phone
 import reviewhistory
 import reviewmedia
+import testsinfo
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
 RED = re.compile(r"baseline tests FAIL|suite (FAIL|failed)|graphics FAIL|timed out|exited with rc|usage limit|dispatcher failed|"
@@ -1349,6 +1350,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/phone/status": return reply(phone.status())
             if p == "/api/models": return reply(with_custom(model_catalog(), self.relay))
             if p == "/api/runtime": return reply(appapi.runtime_state(self.relay))
+            if p == "/api/tests": return reply(testsinfo.tests_state(self.relay))
+            if p == "/tests.js": return self._send(200, (HERE / "tests.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/project/access":
                 return reply(appapi.project_access(self.relay) if self.relay else {"supported": False})
             if p == "/api/notifications/status":
