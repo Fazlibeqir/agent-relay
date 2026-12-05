@@ -29,6 +29,7 @@ import reviewmedia
 import liveactivity
 import testruns
 import testsinfo
+import storageinfo
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
 RED = re.compile(r"baseline tests FAIL|suite (FAIL|failed)|graphics FAIL|timed out|exited with rc|usage limit|dispatcher failed|"
@@ -1271,6 +1272,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = testruns.start(Handler.relay, body.get("mode"), body.get("test", ""), appapi.relay_running(Handler.relay))
                 return reply(result, 200 if result["ok"] else 409)
             if path == "/api/tests/stop": return reply(testruns.stop(Handler.relay))
+            if path == "/api/storage/scan": return reply(storageinfo.state(Handler.relay, rescan=True))
+            if path == "/api/storage/clean":
+                busy = appapi.relay_running(Handler.relay) or testruns.status(Handler.relay).get("state") == "running"
+                result = storageinfo.clean(Handler.relay, body.get("kind"), body.get("names"), busy)
+                return reply(result, 200 if result["ok"] else 409)
             if path == "/api/unstick/settings":
                 try: return reply({"ok": True, "minutes": watchdog.set_minutes(body.get("minutes"))})
                 except ValueError as exc: return reply({"ok": False, "error": str(exc)}, 400)
@@ -1365,6 +1371,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/tests/options":
                 if self.relay is None: return reply({"project": False})
                 return reply({"project": True, "config": testruns.config(self.relay), "tests": sorted(set(testruns.discover(self.relay)) | set(testsinfo.known_tests(self.relay)))})
+            if p == "/api/storage": return reply(storageinfo.state(self.relay) if self.relay else {"project": False})
+            if p == "/storage.js": return self._send(200, (HERE / "storage.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/tests/run": return reply(testruns.status(self.relay) if self.relay else {"state": "none"})
             if p == "/tests.js": return self._send(200, (HERE / "tests.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/project/access":
