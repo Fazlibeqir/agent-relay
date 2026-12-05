@@ -169,6 +169,7 @@ class Shell(unittest.TestCase):
             shutil.copyfile(ROOT / "template" / name, self.project / name)
         fake = self.bin / "claude"; fake.write_text(FAKE_CLAUDE, encoding="utf-8", newline="\n")
         codex = self.bin / "codex"; codex.write_text(FAKE_CODEX, encoding="utf-8", newline="\n")
+        for stub in (fake, codex): stub.chmod(0o755)         # Linux will not run a stub that is not executable
         self.calls = base / "calls.txt"; self.accounts = base / "accounts.json"
         self.write_accounts()
 

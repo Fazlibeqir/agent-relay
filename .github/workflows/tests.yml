@@ -48,6 +48,7 @@ jobs:
         working-directory: tests
         env:
           PYTHONUNBUFFERED: "1"
+          PYTHONPATH: ${{ github.workspace }}       # test_windows_window imports the app modules from the repository root
           FILES: ${{ matrix.files }}
         run: |
           # shellcheck disable=SC2086

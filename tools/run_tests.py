@@ -10,6 +10,7 @@ test file runs itself; a change it cannot map to any test (docs, assets) runs no
 Every run prints its slowest tests, so the slow ones can be found and cut.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -89,7 +90,8 @@ def run(names):
         return 0
     cmd = [sys.executable, "-m", "unittest", "--durations", "15"] + [n[:-3] for n in names]
     print("running %d test file(s): %s" % (len(names), ", ".join(names)), flush=True)
-    return subprocess.run(cmd, cwd=TESTS).returncode
+    env = {**os.environ, "PYTHONPATH": str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}    # the app modules sit in the repository root
+    return subprocess.run(cmd, cwd=TESTS, env=env).returncode
 
 
 def main(argv):
