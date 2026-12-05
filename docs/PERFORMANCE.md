@@ -30,3 +30,18 @@ appends with `>>` and `tee -a` and Windows cannot rename a file a worker still h
 The relay does this when it starts and at the start of every round (after Update Relay copies the new script); the Storage tab's **Pack the log away now** does it on
 request, also while the relay runs. Measured on the Project X relay: only `relay.log` was large; `state.json` (384 KB) holds no provider output and the live call logs
 are under 1 MB, so nothing else needed a cap.
+
+## Who uses the memory: tags and peaks
+
+`python dashboard/perfsample.py run run.jsonl --project <project folder>` records as before and, every 6th sample (`--tag-every N`), reads the full process list and tags every
+program by who started it: **relay worker** (the shell running a relay script), **builder lane** (an AI tool working in a lane folder), **ai command line**, **ai app** (the Claude,
+ChatGPT and Codex desktop apps), **godot**, **ffmpeg**, **whisper**, **test server**, **relay other** (anything else a relay worker started), **app window** (Agent Relay and its
+helpers) and **other**. It also records the sizes of the relay logs and the `.relay` folder (without its clips).
+
+`python dashboard/perfsample.py peaks run.jsonl` prints, per tag, the peak, the 95th percentile and the average memory, and how the log files grew; `--json` for scripts.
+Read-only: the process list is the slow part (a second or two on Windows), which is why it is read every few samples and not every one.
+
+## Talk timing
+
+Every Talk reply logs the time from sending what was said to the first words on the screen and to the first spoken word, per AI, to `talk-timing.jsonl` in the app's data
+folder (numbers and the AI's name only). `python dashboard/perfsample.py talk` prints the median and 95th percentile per AI. This is the baseline for #78.

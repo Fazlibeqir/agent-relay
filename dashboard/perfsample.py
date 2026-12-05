@@ -4,6 +4,11 @@ report says where the machine ran short, with the programs that were using the m
   python perfsample.py now                         one snapshot, printed
   python perfsample.py run <file.jsonl> [--seconds N] [--interval S]    sample until stopped (Ctrl+C) or N seconds, appending to the file
   python perfsample.py report <file.jsonl> [--json]                     summarise a recording
+  python perfsample.py peaks <file.jsonl> [--json]                      memory per kind of program (relay worker, builder lane, test server, Godot, ...): peak, 95th percentile, average
+  python perfsample.py talk [<talk-timing.jsonl>] [--json]              Talk replies: end of speech to the first words appearing and being spoken, per AI
+
+run takes --project <folder> and --tag-every N: every Nth sample reads the full process list (names, command lines, parents) to tag each program by who started it,
+and records the sizes of the project's log files.
 
 Read-only: it only reads system counters and the process list. Nothing is stopped, changed or sent anywhere."""
 import csv
@@ -30,10 +35,99 @@ GROUPS = (
                             "smss", "winlogon", "spoolsv", "wmiprvse", "dllhost", "backgroundtaskhost", "applicationframehost", "shellexperiencehost", "searchindexer")),
 )
 OTHER = ("other", "Everything else")
+def _default_talk_log():
+    base = os.environ.get("APPDATA") if IS_WIN else os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base or os.path.expanduser("~"), "AgentRelay", "talk-timing.jsonl")
+
+
+DEFAULT_TALK_LOG = _default_talk_log()
 LOW_RAM_MB = 1500           # less than this available counts as short of memory
 BUSY_CPU = 90               # percent
 SUSTAINED = 4               # this many samples in a row
 DISK_SUSTAINED = 3          # the disk must stay busy this many samples in a row to count (a single burst is normal)
+
+
+# who started a program, judged from its name, its command line and its parents. The first rule that matches wins.
+TAG_ORDER = ("app window", "relay worker", "builder lane", "ai command line", "ai app", "godot", "ffmpeg", "whisper", "test server", "relay other", "other")
+RELAY_SCRIPT = re.compile(r"relay[\w.-]*\.(sh|py)\b", re.I)
+APP_PROCESS = re.compile(r"agent_relay_app|agentrelay|dashboard[\\/]server\.py", re.I)
+TEST_SERVER = re.compile(r"http\.server|fixture|--port\s+\d+|server\.py", re.I)
+AI_TOOLS = ("claude", "codex", "opencode", "copilot", "gemini")
+SHELLS = ("bash", "sh", "python", "pythonw", "python3")
+
+
+def tag_of(row, worker_pids, app_pids):
+    """The tag of one program row {pid, ppid, name, cmd, ...}. worker_pids / app_pids are the relay workers and the app (its helpers count as the app window)."""
+    name, cmd = str(row.get("name", "")).lower(), str(row.get("cmd", ""))
+    low = cmd.lower()
+    if row["pid"] in app_pids:
+        return "app window"
+    if name in SHELLS and RELAY_SCRIPT.search(cmd):
+        return "relay worker"
+    is_ai = name.startswith(AI_TOOLS) or (name == "node" and any(t in low for t in AI_TOOLS))
+    if name.startswith(AI_TOOLS + ("chatgpt",)) and ("--type=" in low or name == "chatgpt" or re.fullmatch(r'"?[^"]+\.exe"?', cmd.strip() or "x")):
+        return "ai app"                                 # the desktop apps (Claude, ChatGPT, Codex): windows and helpers, not a command line run by the relay
+    if is_ai:
+        return "builder lane" if "-lanes" in low or "-lane-" in low else "ai command line"
+    if name.startswith("godot"):
+        return "godot"
+    if name.startswith("ffmpeg"):
+        return "ffmpeg"
+    if "whisper" in name or "whisper" in low:
+        return "whisper"
+    if name in SHELLS and TEST_SERVER.search(cmd):
+        return "test server"
+    if row["ppid"] in worker_pids:
+        return "relay other"
+    return "other"
+
+
+def _descendants(rows, roots):
+    kids = defaultdict(list)
+    for r in rows:
+        kids[r["ppid"]].append(r["pid"])
+    seen, stack = set(), list(roots)
+    while stack:
+        pid = stack.pop()
+        if pid not in seen:
+            seen.add(pid)
+            stack.extend(kids.get(pid, []))
+    return seen
+
+
+def tag_table(rows):
+    """Program rows -> {tag: [count, MB]}. Children of the app are the "app window"; children of a relay worker that match no other tag are "relay other"."""
+    app_roots = [r["pid"] for r in rows if APP_PROCESS.search(r.get("cmd", "")) or str(r.get("name", "")).lower().startswith("agentrelay")]
+    app_pids = _descendants(rows, app_roots)
+    worker_pids = {r["pid"] for r in rows if str(r.get("name", "")).lower() in SHELLS and RELAY_SCRIPT.search(r.get("cmd", ""))}
+    out = defaultdict(lambda: [0, 0.0])
+    for r in rows:
+        tag = tag_of(r, worker_pids, app_pids)
+        out[tag][0] += 1
+        out[tag][1] += r.get("mb", 0)
+    return {t: [v[0], round(v[1])] for t, v in out.items()}
+
+
+def log_sizes(project):
+    """Sizes in bytes of the files that grow while the relay works: the main log, the other relay logs, and the .relay folder (not its clips)."""
+    root = os.path.abspath(project)
+    out = {}
+    try:
+        for name in sorted(os.listdir(root)):
+            if re.fullmatch(r"relay(?:-[\w.-]+)?\.log(?:\.\d+\.gz)?", name):
+                out[name] = os.path.getsize(os.path.join(root, name))
+    except OSError:
+        return out
+    total = 0
+    for base, folders, files in os.walk(os.path.join(root, ".relay")):
+        folders[:] = [f for f in folders if f != "review-artifacts"]
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(base, f))
+            except OSError:
+                pass
+    out[".relay"] = total
+    return out
 
 
 def _run(cmd, timeout=20):
@@ -164,8 +258,9 @@ def disk():
     return None, None
 
 
-def sample(previous_cpu=None, full=False):
-    """One reading. previous_cpu is the cpu_times() from the last call (None for the first, which then reports 0 %). full=True adds every program as row["all"]."""
+def sample(previous_cpu=None, full=False, tags=False, project=None):
+    """One reading. previous_cpu is the cpu_times() from the last call (None for the first, which then reports 0 %). full=True adds every program as row["all"].
+    tags=True also reads the full process list (the slow part: names, command lines, parents) and adds row["tags"] = {tag: [count, MB]}; project adds row["logs"]."""
     now_cpu = cpu_times()
     total, avail, used, limit = memory()
     procs = processes()
@@ -177,15 +272,25 @@ def sample(previous_cpu=None, full=False):
             "gpu": gpu(), "top": top}
     if everything is not None:
         row["all"] = everything
+    if tags:
+        try:
+            import leftovers
+            row["tags"] = tag_table(leftovers.read_processes())
+        except Exception:
+            pass                                        # tagging is extra: a failed read must not lose the sample
+    if project:
+        row["logs"] = log_sizes(project)
     return row, now_cpu
 
 
-def run(path, seconds=None, interval=5.0):
+def run(path, seconds=None, interval=5.0, project=None, tag_every=6):
     previous, end = cpu_times(), (time.time() + seconds) if seconds else None
     time.sleep(1)
+    count = 0
     with open(path, "a", encoding="utf-8") as handle:
         while True:
-            row, previous = sample(previous)
+            row, previous = sample(previous, tags=bool(tag_every) and count % int(tag_every) == 0, project=project if count % max(1, int(tag_every or 1)) == 0 else None)
+            count += 1
             handle.write(json.dumps(row) + "\n")
             handle.flush()
             if end and time.time() >= end:
@@ -272,6 +377,113 @@ def load(path):
     except OSError:
         pass
     return rows
+
+
+def percentile(values, share):
+    """The value that `share` (0..1) of the values do not exceed (nearest rank)."""
+    ordered = sorted(values)
+    if not ordered:
+        return 0
+    return ordered[min(len(ordered) - 1, max(0, int(round(share * len(ordered) + 0.4999999)) - 1))]
+
+
+def peaks(rows):
+    """Per tag over the tagged samples of a recording: {tag: {peakMB, p95MB, avgMB, peakCount, samples}}, plus how the log files grew:
+    {"tags": {...}, "logs": {name: {first, last, peak}}, "taggedSamples": n}."""
+    per_tag = defaultdict(list)
+    counts = defaultdict(int)
+    tagged = [r for r in rows if isinstance(r.get("tags"), dict)]
+    for row in tagged:
+        for tag in TAG_ORDER:
+            n, mb = row["tags"].get(tag, [0, 0])
+            per_tag[tag].append(mb)
+            counts[tag] = max(counts[tag], n)
+    tags = {}
+    for tag in TAG_ORDER:
+        values = per_tag.get(tag)
+        if not values or not any(values):
+            continue
+        tags[tag] = {"peakMB": max(values), "p95MB": percentile(values, 0.95), "avgMB": round(sum(values) / len(values)), "peakCount": counts[tag], "samples": len(values)}
+    logs = {}
+    for row in rows:
+        for name, size in (row.get("logs") or {}).items():
+            entry = logs.setdefault(name, {"first": size, "last": size, "peak": size})
+            entry["last"] = size
+            entry["peak"] = max(entry["peak"], size)
+    return {"tags": tags, "logs": logs, "taggedSamples": len(tagged)}
+
+
+def peaks_markdown(result):
+    if not result["taggedSamples"]:
+        return "No tagged samples in this recording. Record with: python perfsample.py run <file> --project <folder>"
+    lines = ["# Memory by who started it (%d tagged samples)" % result["taggedSamples"], "", "| Kind of program | peak MB | 95th percentile MB | average MB | most programs at once |", "|---|---|---|---|---|"]
+    for tag, v in sorted(result["tags"].items(), key=lambda kv: -kv[1]["peakMB"]):
+        lines.append("| %s | %d | %d | %d | %d |" % (tag, v["peakMB"], v["p95MB"], v["avgMB"], v["peakCount"]))
+    if result["logs"]:
+        lines += ["", "## Log files (MB)", "", "| File | first | last | biggest |", "|---|---|---|---|"]
+        for name, v in sorted(result["logs"].items(), key=lambda kv: -kv[1]["peak"]):
+            lines.append("| %s | %.1f | %.1f | %.1f |" % (name, v["first"] / 1048576, v["last"] / 1048576, v["peak"] / 1048576))
+    return "\n".join(lines + [""])
+
+
+def record_talk_timing(row, path=None):
+    """Append one Talk reply's timing: {ai, textMs (end of speech to the first words on the screen), spokenMs (to the first word spoken), chars, speak}. Only numbers and a
+    short AI name are kept. Returns False when the row is not usable."""
+    if not isinstance(row, dict):
+        return False
+    ai = re.sub(r"[^A-Za-z0-9 ._:/+-]", "", str(row.get("ai", "")))[:40].strip()
+    clean = {"t": round(time.time(), 1), "ai": ai}
+    for key, top in (("textMs", 600000), ("spokenMs", 600000), ("chars", 200000)):
+        value = row.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= top:
+            clean[key] = round(value)
+    if not ai or not ("textMs" in clean or "spokenMs" in clean):
+        return False
+    clean["speak"] = bool(row.get("speak"))
+    target = path or DEFAULT_TALK_LOG
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(clean) + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def talk_report(path):
+    """talk-timing.jsonl ({ai, textMs, spokenMs}) -> per AI: how many replies, and the median / 95th percentile of the time from the end of speech to the first words
+    on the screen (textMs) and to the first spoken word (spokenMs)."""
+    per = defaultdict(lambda: {"textMs": [], "spokenMs": []})
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("ai"):
+                    for key in ("textMs", "spokenMs"):
+                        if isinstance(row.get(key), (int, float)):
+                            per[str(row["ai"])][key].append(row[key])
+    except OSError:
+        pass
+    out = {}
+    for ai, v in per.items():
+        out[ai] = {"replies": max(len(v["textMs"]), len(v["spokenMs"]))}
+        for key in ("textMs", "spokenMs"):
+            if v[key]:
+                out[ai][key] = {"median": percentile(v[key], 0.5), "p95": percentile(v[key], 0.95), "n": len(v[key])}
+    return out
+
+
+def talk_markdown(result):
+    if not result:
+        return "No Talk replies were timed yet. Talk to an AI in the Plan tab, then run this again."
+    lines = ["# Talk: end of speech to first words", "", "| AI | replies | first words on screen (median / 95th, ms) | first word spoken (median / 95th, ms) |", "|---|---|---|---|"]
+    cell = lambda v: "%d / %d" % (v["median"], v["p95"]) if v else "-"      # noqa: E731
+    for ai, v in sorted(result.items()):
+        lines.append("| %s | %d | %s | %s |" % (ai, v["replies"], cell(v.get("textMs")), cell(v.get("spokenMs"))))
+    return "\n".join(lines + [""])
 
 
 def group_of(name):
@@ -385,10 +597,18 @@ def main(argv):
         row, _ = sample(None)
         print(json.dumps(row, indent=1))
     elif cmd == "run" and files:
+        project = rest[rest.index("--project") + 1] if "--project" in rest else None
+        files = [a for a in files if a != project]
         try:
-            run(files[0], flag("--seconds", None), flag("--interval", 5.0))
+            run(files[0], flag("--seconds", None), flag("--interval", 5.0), project, int(flag("--tag-every", 6)))
         except KeyboardInterrupt:
             pass
+    elif cmd == "peaks" and files:
+        data = peaks(load(files[0]))
+        print(json.dumps(data, indent=1) if "--json" in rest else peaks_markdown(data))
+    elif cmd == "talk":
+        data = talk_report(files[0] if files else DEFAULT_TALK_LOG)
+        print(json.dumps(data, indent=1) if "--json" in rest else talk_markdown(data))
     elif cmd == "report" and files:
         data = report(load(files[0]))
         print(json.dumps(data, indent=1) if "--json" in rest else markdown(data))
