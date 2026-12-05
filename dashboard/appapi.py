@@ -37,6 +37,45 @@ def save_config(cfg):
     (APPDATA / "app.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
 
 
+# the projects opened lately, newest first, for the Switch project list (only the folder's path and when it was opened are kept)
+RECENT_LIMIT = 12
+
+
+def _same(a, b):
+    return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(os.path.realpath(str(b)))
+
+
+def remember_project(path):
+    try:
+        p = pathlib.Path(str(path)).resolve()
+        cfg = load_config()
+        rest = [r for r in cfg.get("recentProjects", []) if isinstance(r, dict) and r.get("path") and not _same(r["path"], p)]
+        cfg["recentProjects"] = ([{"path": str(p), "name": p.name, "at": time.time()}] + rest)[:RECENT_LIMIT]
+        save_config(cfg)
+    except (OSError, ValueError):
+        pass
+
+
+def forget_recent(path):
+    cfg = load_config()
+    cfg["recentProjects"] = [r for r in cfg.get("recentProjects", []) if isinstance(r, dict) and r.get("path") and not _same(r["path"], path)]
+    save_config(cfg)
+
+
+def recent_projects(current=None):
+    """The recent projects, each with whether its folder is still there and whether it is the open one. The open one is always listed."""
+    cfg = load_config()
+    rows = [r for r in cfg.get("recentProjects", []) if isinstance(r, dict) and r.get("path")]
+    if current and not any(_same(r["path"], current) for r in rows):
+        rows.insert(0, {"path": str(current), "name": pathlib.Path(str(current)).name, "at": time.time()})
+    out = []
+    for r in rows:
+        p = pathlib.Path(r["path"])
+        out.append({"path": str(p), "name": r.get("name") or p.name, "at": r.get("at", 0), "exists": p.is_dir(), "current": bool(current and _same(p, current)),
+                    "relay": p.is_dir() and bool(relay_script(p))})
+    return out
+
+
 # ---------------------------------------------------------------- the AI tools and the basics
 def _copilot_found():
     """The Copilot CLI, not the VS Code stub that only says it is missing."""
@@ -271,7 +310,7 @@ def create_project(name, root, *, workspace_idea=None):
     c = _commit(path, "Start project", first_files)
     if c.returncode != 0: return {"ok": False, "error": "first commit failed: " + (c.stderr or c.stdout)[-200:]}
     res = install_relay(str(path), commit=True)
-    cfg = load_config(); cfg["project"] = str(path.resolve()); save_config(cfg)
+    cfg = load_config(); cfg["project"] = str(path.resolve()); save_config(cfg); remember_project(path)
     return {"ok": True, "path": str(path.resolve()), "freeGb": round(free), "relay": res}
 
 
