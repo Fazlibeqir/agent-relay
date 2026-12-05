@@ -80,7 +80,7 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 @media (prefers-reduced-motion:reduce){.lv-node.on,.lv-node.on:after,.lv-node.on .lv-av,.lv-pill.on,.lv-live,.lv-bar.over i,.lv-wires path.flow{animation:none}}
 .act{font:12px ui-monospace,Consolas,monospace;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 ul{list-style:none;margin:0;padding:0}li{padding:3px 0;border-bottom:1px solid var(--line);font-size:13px}li:last-child{border:0}
-.bad{color:var(--bad)}.ok{color:var(--ok)}.warnc{color:var(--warn)}a{color:inherit}
+.why{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-left:4px solid var(--warn);border-radius:8px;background:var(--card)}.why-quota,.why-review,.why-waiting,.why-idle{border-left-color:var(--mute)}.why-finished{border-left-color:var(--ok)}.why-tests,.why-connector,.why-handoff,.why-stalled,.why-stopped{border-left-color:var(--bad)}.whytitle{font-weight:600;margin-bottom:2px}.whygrid{margin:8px 0;display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;font-size:13px}.whyrow{display:contents}.whytried{margin:0;padding:0;list-style:none}.whytried li{border:0;padding:0 0 2px}.whyfoot{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.bad{color:var(--bad)}.ok{color:var(--ok)}.warnc{color:var(--warn)}a{color:inherit}
 .prov{border-left:4px solid var(--c,#888)}
 button{font:inherit;padding:6px 14px;border-radius:7px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 button:disabled{opacity:.5;cursor:default}.pri{background:var(--btn-pri);color:#fff;border-color:var(--btn-pri)}.go{background:var(--btn-go);color:#fff;border-color:var(--btn-go)}
@@ -1171,6 +1171,28 @@ function lvWires(root){
   b.addEventListener("click",()=>{localStorage.setItem("lv-hidden",localStorage.getItem("lv-hidden")==="1"?"0":"1");apply()});
   let t=0;addEventListener("resize",()=>{clearTimeout(t);t=setTimeout(()=>{if(window.LV_LAST&&!body.hidden)renderLive(window.LV_LAST)},120)});
   apply()})();
+/* Why Relay stopped or is waiting: one cause in plain words, what it was doing, what it tried, two different times (Relay's next try, the AI's own reset), one action. */
+function whyTime(epoch){if(!epoch)return"";const d=new Date(epoch*1000),t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});return d.toDateString()===new Date().toDateString()?t:d.toLocaleDateString([],{weekday:"short"})+" "+t}
+function whyHtml(w){
+  if(!w)return"";
+  const row=(k,v)=>v?`<div class="whyrow"><span class="mute">${k}</span><span>${v}</span></div>`:"";
+  const task=w.task?esc(w.task.id)+(w.task.title?" · "+esc(w.task.title):""):"";
+  const last=w.lastStage?esc(w.lastStage.label)+(w.lastStage.ts?" at "+esc(w.lastStage.ts):""):"";
+  const tried=(w.tried||[]).length?`<ul class="whytried">${w.tried.map(t=>`<li>${esc(t)}</li>`).join("")}</ul>`:"";
+  const rows=row("Task",task)+row("Last step that worked",last)+(tried?`<div class="whyrow"><span class="mute">What Relay tried</span><span>${tried}</span></div>`:"")
+    +row("Relay tries again",w.retryAt?esc(whyTime(w.retryAt)):"")+row(w.quotaLabel?"The AI says its "+esc(w.quotaLabel)+" usage resets":"The AI says its usage resets",w.quotaResetAt?esc(whyTime(w.quotaResetAt)):"");
+  const act=w.action?`<button class="go" data-why-action="${esc(w.action.id)}">${esc(w.action.label)}</button> `:"";
+  const ev=w.evidence?`<span class="mute small" title="${esc(w.evidence.msg)}">${esc(w.evidence.ts)} · ${esc(w.evidence.msg.length>90?w.evidence.msg.slice(0,89)+"…":w.evidence.msg)}</span>`:"";
+  return `<div class="why why-${esc(w.kind)}" role="status"><div class="whytitle">${esc(w.title)}</div><div>${esc(w.message)}</div><div class="whygrid">${rows}</div><div class="whyfoot">${act}<a href="#" data-why-details="1">Technical details</a> ${ev}</div></div>`}
+document.addEventListener("click",e=>{
+  const a=e.target.closest&&e.target.closest("[data-why-action]");
+  if(a){const id=a.dataset.whyAction;
+    if(id==="start")$("#btnstart").click();else if(id==="retry")$("#btnretry").click();
+    else if(id==="requests"){const r=$("#reqbox");if(r)r.scrollIntoView({block:"center"})}
+    else if(id.startsWith("tab:"))showTab(id.slice(4));
+    return}
+  const d=e.target.closest&&e.target.closest("[data-why-details]");
+  if(d){e.preventDefault();const t=document.querySelector(".technical-details");if(t){t.open=true;t.scrollIntoView({block:"start"})}}});
 function render(s){
   $("#tasksource").textContent=WZ?.project?.script==="relay.sh"?"This project uses its own task board.":"Tasks and reviews are saved on this computer.";
   renderRuntime(s.runtime||{},s.relay||"");
@@ -1211,7 +1233,7 @@ function render(s){
   }else if(!WZ.project.canStart&&WZ.project.taskCount){
     n=`<div class="big">${WZ.project.taskCount} saved tasks</div><div class="mute">${esc(WZ.project.startError)}</div>`;
   }
-  $("#now").innerHTML=n;
+  $("#now").innerHTML=n+whyHtml(s.why);
   $("#skipbase").hidden=!(s.alive&&ph&&ph.kind==="BASELINE");
   setLiveHTML("#providers",s.providers.map(p=>{
     const l=p.live||{},run=l.running,w=(p.usage&&p.usage.windows)||[];
