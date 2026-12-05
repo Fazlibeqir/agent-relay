@@ -28,6 +28,7 @@ import phone
 import reviewhistory
 import reviewmedia
 import liveactivity
+import whystopped
 import testruns
 import testsinfo
 import appexit
@@ -477,6 +478,9 @@ def build_state(relay, providers):
     state["requests"] = appapi.list_requests(relay)[-14:]
     state["queue"] = appapi.next_tasks(relay, 5)
     state["runtime"] = appapi.runtime_state(relay)
+    try: state["why"] = whystopped.diagnose({"now": now, "alive": alive, "phase": state["phase"], "run": run[-200:], "runtime": state["runtime"], "providers": state["providers"],
+                                           "queue": state["queue"], "task": state["task"]})
+    except Exception: state["why"] = None                      # an explanation is a courtesy: never let it break the state the page needs
     try: state["activity"] = liveactivity.activity(relay, state)
     except Exception: state["activity"] = []                  # the live view is a courtesy: never let it break the state the page needs
     return state
