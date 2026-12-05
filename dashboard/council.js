@@ -1,5 +1,5 @@
 /* The Plan tab: the AIs plan a project together, and review this app's own design. Uses $, get, post, esc, sleep and showTab from index.html. */
-const PL={opts:null,kind:"plan",run:null,doc:null,docText:"",timer:null,busy:false,form:{source:"project",goal:"",remote:"",notes:"",drafter:"",reviewers:null,rounds:2,uxGoal:"Find what is confusing, hard to use or plain wrong in this app's screens. The reader is a busy owner who is not a programmer, on a computer and on a phone."}};
+const PL={files:[],filesMsg:"",filesOpen:null,opts:null,kind:"plan",run:null,doc:null,docText:"",timer:null,busy:false,form:{source:"project",goal:"",remote:"",notes:"",drafter:"",reviewers:null,rounds:2,uxGoal:"Find what is confusing, hard to use or plain wrong in this app's screens. The reader is a busy owner who is not a programmer, on a computer and on a phone."}};
 const PL_STATE={running:"working",done:"finished",failed:"failed",stopped:"stopped"};
 
 async function drawPlanTab(){
@@ -32,7 +32,7 @@ async function drawPlanTab(){
     <textarea id="pl-goal" rows="3" placeholder="For example: plan the next three months of this game, and tell me what is missing.">${esc(f.goal)}</textarea>
     <details ${f.notes?"open":""} style="margin-top:8px"><summary>Add notes or plans from Notion (optional)</summary>
       <p class="mute small" style="margin:6px 0">Paste text from your Notion pages or export them as Markdown. The AIs cannot open Notion from here.</p>
-      <label class="l" for="pl-notes" style="margin-top:0">Your notes</label><textarea id="pl-notes" rows="5">${esc(f.notes)}</textarea></details>`}
+      <label class="l" for="pl-notes" style="margin-top:0">Your notes</label><textarea id="pl-notes" rows="5">${esc(f.notes)}</textarea></details><div id="pl-files" style="margin-top:8px"></div>`}
     <div class="cols" style="margin:14px 0 0"><div>
       <label class="l" for="pl-drafter" style="margin-top:0">${ux?"Writes the findings":"Writes the plan"}</label>
       <select id="pl-drafter">${o.ais.map(a=>`<option value="${esc(a.id)}" ${a.id===f.drafter?"selected":""}>${esc(aiName(a.id))} (${esc(a.model)})</option>`).join("")}</select>
@@ -45,6 +45,7 @@ async function drawPlanTab(){
     <div class="row2" style="margin-top:10px"><button class="go" id="pl-start" ${noAI||!f.reviewers.length||PL.busy||(talk&&!TK.msgs.some(m=>m.role==="ai"))?"disabled":""}>${ux?"Start the design review":talk?"Make a plan from this conversation":"Start planning"}</button><span id="pl-msg" class="small" role="status"></span></div>
   </div>
   <div id="pl-run"></div><div id="pl-history"></div><div id="pl-past"></div>`;
+  if($("#pl-files")){try{PL.files=(await get("/api/plan/uploads")).files||[]}catch(e){PL.files=[]}plDrawFiles()}
   box.querySelectorAll("[data-pk]").forEach(b=>b.onclick=()=>{readPlanForm();PL.kind=b.dataset.pk;drawPlanTab()});
   box.querySelectorAll("[name=pl-src]").forEach(r=>r.onchange=()=>{readPlanForm();drawPlanTab()});
   box.querySelectorAll("[data-rv]").forEach(c=>c.onchange=()=>{readPlanForm();drawPlanTab()});
@@ -67,15 +68,15 @@ async function startPlan(){
   if(PL.kind==="talk")return startTalkPlan();
   readPlanForm();const f=PL.form,ux=PL.kind==="ux",msg=$("#pl-msg");
   if(!ux&&f.source==="remote"&&!f.remote.trim()){msg.className="small bad";msg.textContent="Type the repository first.";$("#pl-remote").focus();return}
-  if(!ux&&f.source==="notes"&&!f.notes.trim()){msg.className="small bad";msg.textContent="Paste your notes first.";return}
+  if(!ux&&f.source==="notes"&&!f.notes.trim()&&!PL.files.length){msg.className="small bad";msg.textContent="Paste your notes or add a file first.";return}
   PL.busy=true;$("#pl-start").disabled=true;msg.className="small mute";msg.textContent=ux?"Measuring the page…":"Preparing the project files…";
   let body={kind:PL.kind,drafter:f.drafter,reviewers:f.reviewers,rounds:f.rounds};
   try{
     if(ux){body.goal=f.uxGoal;body.source="app";body.snapshot=await collectUiSnapshot()}
-    else{body.goal=f.goal;body.source=f.source;body.remote=f.remote;body.notes=f.notes}
+    else{body.goal=f.goal;body.source=f.source;body.remote=f.remote;body.notes=f.notes;body.files=PL.files.map(x=>x.id)}
     const r=await post("/api/council/start",body);
     if(!r.ok){msg.className="small bad";msg.textContent=r.error||"Could not start.";PL.busy=false;$("#pl-start").disabled=false;return}
-    PL.run=null;PL.doc=null;PL.docText="";msg.textContent="";PL.busy=false;PL.runId=r.run;await refreshRun();pollRun();
+    PL.run=null;PL.doc=null;PL.docText="";msg.textContent="";PL.busy=false;PL.files=[];PL.filesOpen=null;PL.filesMsg="";PL.runId=r.run;await refreshRun();pollRun();
   }catch(e){msg.className="small bad";msg.textContent="Could not start: "+e.message;PL.busy=false;$("#pl-start").disabled=false}
 }
 function pollRun(){clearInterval(PL.timer);PL.timer=setInterval(async()=>{if(TAB!=="plan"){return}await refreshRun();if(!PL.run||PL.run.state!=="running")clearInterval(PL.timer)},4000)}
@@ -641,3 +642,46 @@ document.addEventListener("keydown",e=>{
   e.preventDefault();if(!e.repeat)tkPttDown()});
 document.addEventListener("keyup",e=>{if(e.code==="Space"&&(PTT.on||PTT.starting)){e.preventDefault();tkPttUp()}});
 window.addEventListener("blur",()=>{if(PTT.on)tkPttUp()});
+
+/* ---- files for the plan: each is turned into Markdown on this computer and given to the AIs with the project's own files ---- */
+const PL_FILE_TYPES=".pdf,.docx,.pptx,.xlsx,.html,.htm,.csv,.tsv,.json,.txt,.md,.markdown,.log";
+function plWords(chars){const w=Math.round(chars/6);return w>=1000?(w/1000).toFixed(1)+"k words":w+" words"}
+function plDrawFiles(){
+  const box=$("#pl-files");if(!box)return;
+  const files=PL.files;
+  box.innerHTML=`<div class="card" style="margin:0" id="pl-drop"><b>Add files</b> <span class="mute small">(optional)</span>
+    <p class="mute small" style="margin:4px 0 8px">PDF, Word, PowerPoint, Excel, web pages, CSV, JSON or text. Each one is turned into a Markdown file and its text is read by the AIs together with the project's files. Nothing is put into your project.</p>
+    <div class="row2"><button type="button" id="pl-choose">Choose files…</button><span class="mute small">or drop them here</span><input id="pl-pick" type="file" multiple accept="${PL_FILE_TYPES}" hidden></div>
+    <p id="pl-filemsg" class="small ${PL.filesMsg&&PL.filesBad?"bad":"mute"}" role="status" style="margin:6px 0 0">${esc(PL.filesMsg)}</p>
+    ${files.map((x,i)=>`<div style="border-top:1px solid var(--line);margin-top:8px;padding-top:6px">
+      <div style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>${esc(x.name)}</b> <span class="mute small">${esc(x.kind)} → Markdown · ${plWords(x.chars)}${x.clipped?" · the rest was left out, it is very long":""}</span></span>
+      <span class="row2"><button type="button" class="pl-read" data-i="${i}" aria-expanded="${PL.filesOpen===x.id}">${PL.filesOpen===x.id?"Hide":"Read it"}</button><button type="button" class="pl-rmfile" data-i="${i}" aria-label="Remove ${esc(x.name)}">Remove</button></span></div>
+      ${PL.filesOpen===x.id?`<pre id="pl-filetext" style="white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto;margin:6px 0 0">Reading…</pre>`:""}</div>`).join("")}</div>`;
+  $("#pl-choose").onclick=()=>$("#pl-pick").click();
+  $("#pl-pick").onchange=e=>{plUpload([...e.target.files]);e.target.value=""};
+  const drop=$("#pl-drop");
+  drop.ondragover=e=>{e.preventDefault()};
+  drop.ondrop=e=>{e.preventDefault();plUpload([...(e.dataTransfer?e.dataTransfer.files:[])])};
+  box.querySelectorAll(".pl-rmfile").forEach(b=>b.onclick=async()=>{const x=files[+b.dataset.i];await post("/api/plan/upload/remove",{id:x.id});PL.files=PL.files.filter(f=>f.id!==x.id);if(PL.filesOpen===x.id)PL.filesOpen=null;PL.filesMsg="";plDrawFiles()});
+  box.querySelectorAll(".pl-read").forEach(b=>b.onclick=()=>{const x=files[+b.dataset.i];PL.filesOpen=PL.filesOpen===x.id?null:x.id;plDrawFiles();if(PL.filesOpen)plLoadText(x.id)});
+  if(PL.filesOpen)plLoadText(PL.filesOpen);
+}
+async function plLoadText(id){
+  try{const r=await get("/api/plan/upload/md?id="+encodeURIComponent(id));const pre=$("#pl-filetext");if(pre&&PL.filesOpen===id)pre.textContent=r.ok?r.text:"This file is gone."}catch(e){}
+}
+async function plUpload(list){
+  if(!list.length)return;
+  PL.filesBad=false;let added=0,bad=[];
+  for(const file of list){
+    PL.filesMsg="Reading "+file.name+"…";const m=$("#pl-filemsg");if(m)m.textContent=PL.filesMsg;
+    if(file.size>25*1048576){bad.push(file.name+": larger than 25 MB");continue}
+    try{
+      const res=await fetch("/api/plan/upload?name="+encodeURIComponent(file.name),{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:file});
+      const r=await res.json();
+      if(r.ok){PL.files.push(r.file);added++}else bad.push(r.error||file.name+": could not be read")
+    }catch(e){bad.push(file.name+": could not be sent")}
+  }
+  PL.filesBad=bad.length>0;
+  PL.filesMsg=(added?added+" file"+(added===1?"":"s")+" turned into Markdown. ":"")+bad.join(" ");
+  plDrawFiles();
+}

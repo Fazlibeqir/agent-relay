@@ -7,7 +7,7 @@ $venv = '.build\venv-win\Scripts\python.exe'
 $healthy = $false
 if (Test-Path $venv) { & $venv -c "pass" 2>$null; $healthy = ($LASTEXITCODE -eq 0) }
 if (-not $healthy) { python -m venv --clear .build\venv-win }
-& $venv -m pip install --quiet --disable-pip-version-check pyinstaller pywebview segno tzdata
+& $venv -m pip install --quiet --disable-pip-version-check pyinstaller pywebview segno tzdata pypdf
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 $bootstrapper = "$Kit\.build\MicrosoftEdgeWebview2Setup.exe"
 if (-not (Test-Path -LiteralPath $bootstrapper)) {
