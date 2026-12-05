@@ -547,24 +547,27 @@ function tkSayNext(){
   if(!voice){tkSayNext();return}
   if(!TK.speaking){TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{})}
   sq.busy=true;const u=new SpeechSynthesisUtterance(s.replace(/[*_`#>]/g,""));u.voice=voice;u.lang=voice.lang;u.rate=0.95;
+  u.onstart=()=>{if(TK.tm&&TK.tm.spokenMs===null){TK.tm.spokenMs=performance.now()-TK.tm.t0;tkTimingSend()}};
   u.onend=u.onerror=()=>{if(!TK.speaking){sq.q=[];sq.busy=false;return}tkSayNext()};speechSynthesis.speak(u)}
+function tkTimingSend(){const m=TK.tm;if(!m||m.sent||m.textMs===null)return;m.sent=true;post("/api/talk/timing",{ai:m.ai,textMs:m.textMs,spokenMs:m.spokenMs,chars:m.chars,speak:m.spokenMs!==null}).catch(()=>{})}
 function tkStopSpeaking(){TK.speaking=false;if(TK.sq){TK.sq.q=[];TK.sq.busy=false;TK.sq.after=null}if(window.speechSynthesis)speechSynthesis.cancel()}
 async function tkSend(){
   const n=$("#tk-text");if(!n||TK.busy)return;const text=n.value.trim();if(!text)return;
-  n.value="";TK.busy=true;TK.msgs.push({role:"owner",text});tkLog();tkSay("");
+  n.value="";TK.busy=true;const t0=performance.now();TK.msgs.push({role:"owner",text});tkLog();tkSay("");
   let st;try{st=await post("/api/council/talk/start",{id:TK.id,text,ai:(PL.form||{}).drafter||""})}catch(e){st={ok:false,error:e.message}}
   if(!st.ok){TK.busy=false;tkLog();tkSay(st.error||"The AI did not answer.","bad");if(TK.mode==="live")tkFlushPending();return}
   TK.id=st.id;const bubble={role:"ai",text:"",ai:st.ai,streaming:true};TK.msgs.push(bubble);tkLog();
+  TK.tm={t0,ai:st.ai||"",textMs:null,spokenMs:null,chars:0,sent:false};         // the time from sending what was said to the first words and the first spoken word, for the Talk timing log
   let spoken=0,j=null,lost=0;const speakingOn=TK.speak&&window.speechSynthesis;
   for(;;){
     await sleep(350);
     try{j=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job));lost=0}catch(e){if(++lost>=20){j={ok:false,done:true,error:"The app stopped answering while the reply was being written."};break}continue}
     if(!j.ok&&!j.done){j.done=true}                                 // an explicit failure is final; only a failed request is retried
-    if(j.text&&j.text!==bubble.text){bubble.text=j.text;tkLog()}
+    if(j.text&&j.text!==bubble.text){if(TK.tm&&TK.tm.textMs===null)TK.tm.textMs=performance.now()-TK.tm.t0;bubble.text=j.text;tkLog()}
     if(j.text&&j.ok&&speakingOn){const parts=tkSplitSentences(j.text),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing; checked on every poll, the closing marker can arrive alone
       for(;spoken<complete;spoken++)tkSayQueue(parts[spoken])}
     if(j.done)break}
-  TK.busy=false;delete bubble.streaming;
+  TK.busy=false;delete bubble.streaming;if(TK.tm)TK.tm.chars=(j.text||"").length;if(!speakingOn)tkTimingSend();
   if(!j.ok){TK.msgs.splice(TK.msgs.indexOf(bubble),1);tkLog();tkSay(j.error||"The AI did not answer.","bad");if(j.id)TK.id=j.id;if(TK.mode==="live")tkFlushPending();return}
   if(speakingOn){const parts=tkSplitSentences(j.text);for(;spoken<parts.length;spoken++)tkSayQueue(parts[spoken])}
   tkLog();tkPast();

@@ -129,6 +129,122 @@ class BiggestShare(unittest.TestCase):
         self.assertEqual(ps.biggest_group_note([], 16000), [])
 
 
+class Tags(unittest.TestCase):
+    """Programs tagged by who started them, peaks per tag, log sizes, and the Talk timing log."""
+
+    def proc(self, pid, ppid, name, mb, cmd=""):
+        return {"pid": pid, "ppid": ppid, "name": name, "mb": mb, "cmd": cmd}
+
+    def rows(self):
+        return [
+            self.proc(1, 0, "explorer", 100, "explorer.exe"),
+            self.proc(10, 1, "agentrelay", 120, "C:/Apps/AgentRelay.exe"),
+            self.proc(11, 10, "msedgewebview2", 200, "msedgewebview2.exe --embedded"),
+            self.proc(20, 1, "bash", 15, "bash ./relay-files.sh /work/project"),
+            self.proc(21, 20, "python", 40, "python relay-pick.py next"),
+            self.proc(22, 20, "codex", 500, "codex exec --sandbox workspace-write --add-dir C:/work/project-lanes/T05"),
+            self.proc(23, 20, "claude", 300, "claude -p --output-format stream-json"),
+            self.proc(24, 20, "godot", 900, "godot --headless --path ."),
+            self.proc(25, 20, "ffmpeg", 80, "ffmpeg -i clip.mp4"),
+            self.proc(26, 20, "git", 20, "git status"),
+            self.proc(30, 1, "python", 60, "python -m http.server --port 8123"),
+            self.proc(40, 1, "python", 700, "python whisper_server.py --model small"),
+            self.proc(50, 1, "chrome", 400, "chrome.exe --type=renderer"),
+            self.proc(60, 1, "claude", 350, "C:/Users/me/AppData/Local/AnthropicClaude/claude.exe"),
+            self.proc(61, 60, "claude", 150, "claude.exe --type=renderer --lang=en"),
+            self.proc(62, 1, "chatgpt", 250, "ChatGPT.exe")
+        ]
+
+    def test_each_program_gets_the_tag_of_who_started_it(self):
+        table = ps.tag_table(self.rows())
+        self.assertEqual(table["app window"], [2, 320])
+        self.assertEqual(table["relay worker"], [2, 55])            # the shell running relay-files.sh and the python script it started that is itself a relay script
+        self.assertEqual(table["builder lane"], [1, 500])
+        self.assertEqual(table["ai command line"], [1, 300])
+        self.assertEqual(table["ai app"], [3, 750])
+        self.assertEqual(table["godot"], [1, 900])
+        self.assertEqual(table["ffmpeg"], [1, 80])
+        self.assertEqual(table["whisper"], [1, 700])
+        self.assertEqual(table["test server"], [1, 60])
+        self.assertEqual(table["relay other"], [1, 20])             # git, started by the worker, with no other tag
+        self.assertEqual(table["other"], [2, 500])                  # explorer and the browser
+        self.assertEqual(sum(v[1] for v in table.values()), sum(r["mb"] for r in self.rows()))
+
+    def test_a_canned_recording_gives_the_expected_peak_and_95th_percentile_table(self):
+        recording = []
+        for i, godot in enumerate([0, 100, 400, 900, 300, 200, 100, 50, 40, 30, 20, 10, 10, 10, 10, 10, 10, 10, 10, 10]):
+            recording.append({**row(i), "tags": {"godot": [1 if godot else 0, godot], "relay worker": [2, 50], "builder lane": [2, 800 if i % 2 else 600]},
+                              "logs": {"relay.log": 1_000_000 * (i + 1), ".relay": 5_000_000}})
+        recording.insert(3, row(99))                                   # a sample taken between tag passes carries no tags and is skipped
+        result = ps.peaks(recording)
+        self.assertEqual(result["taggedSamples"], 20)
+        self.assertEqual(result["tags"]["godot"], {"peakMB": 900, "p95MB": 400, "avgMB": 112, "peakCount": 1, "samples": 20})
+        self.assertEqual(result["tags"]["relay worker"], {"peakMB": 50, "p95MB": 50, "avgMB": 50, "peakCount": 2, "samples": 20})
+        self.assertEqual(result["tags"]["builder lane"]["peakMB"], 800)
+        self.assertEqual(result["tags"]["builder lane"]["avgMB"], 700)
+        self.assertEqual(result["logs"]["relay.log"], {"first": 1_000_000, "last": 20_000_000, "peak": 20_000_000})
+        self.assertNotIn("ffmpeg", result["tags"])
+        text = ps.peaks_markdown(result)
+        self.assertIn("| godot | 900 | 400 | 112 | 1 |", text)
+        self.assertLess(text.index("| godot |"), text.index("| builder lane |") + 1000)
+        self.assertIn("| relay.log | 1.0 | 19.1 | 19.1 |", text)
+        self.assertIn("No tagged samples", ps.peaks_markdown(ps.peaks([row(1)])))
+
+    def test_peaks_command_reads_a_recording_file(self):
+        import json
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "run.jsonl"
+            path.write_text("\n".join(json.dumps({**row(i), "tags": {"godot": [1, 100 * (i + 1)]}}) for i in range(5)) + "\n", encoding="utf-8")
+            done = subprocess.run([sys.executable, str(ROOT / "dashboard" / "perfsample.py"), "peaks", str(path), "--json"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tags"]["godot"]["peakMB"], 500)
+
+    def test_log_sizes_count_the_relay_logs_and_the_relay_folder_without_its_clips(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "relay.log").write_bytes(b"x" * 1000)
+            (root / "relay.log.1.gz").write_bytes(b"x" * 200)
+            (root / "relay-live-codex.log").write_bytes(b"x" * 30)
+            (root / "notes.txt").write_bytes(b"x" * 999)
+            (root / ".relay" / "evidence").mkdir(parents=True)
+            (root / ".relay" / "state.json").write_bytes(b"x" * 400)
+            (root / ".relay" / "evidence" / "a.log").write_bytes(b"x" * 100)
+            (root / ".relay" / "review-artifacts").mkdir()
+            (root / ".relay" / "review-artifacts" / "clip.mp4").write_bytes(b"x" * 99999)
+            self.assertEqual(ps.log_sizes(root), {"relay.log": 1000, "relay.log.1.gz": 200, "relay-live-codex.log": 30, ".relay": 500})
+
+    def test_talk_timing_is_recorded_cleaned_and_summarised_per_ai(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / "logs" / "talk-timing.jsonl"
+            for ai, text, spoken in (("claude", 900, 1800), ("claude", 1100, 2200), ("claude", 1000, 2000), ("codex", 4000, None), ("codex", 6000, 9000)):
+                self.assertTrue(ps.record_talk_timing({"ai": ai, "textMs": text, "spokenMs": spoken, "chars": 300, "speak": spoken is not None}, path))
+            self.assertFalse(ps.record_talk_timing({"ai": "", "textMs": 5}, path))                      # no AI name
+            self.assertFalse(ps.record_talk_timing({"ai": "claude", "textMs": -4}, path))               # nothing usable
+            self.assertFalse(ps.record_talk_timing({"ai": "claude", "textMs": "slow"}, path))
+            self.assertFalse(ps.record_talk_timing("not a row", path))
+            self.assertTrue(ps.record_talk_timing({"ai": "x<script>", "textMs": 5, "extra": "ignored"}, path))
+            self.assertNotIn("script", path.read_text(encoding="utf-8").replace("xscript", ""))
+            report = ps.talk_report(path)
+        self.assertEqual(report["claude"]["replies"], 3)
+        self.assertEqual(report["claude"]["textMs"], {"median": 1000, "p95": 1100, "n": 3})
+        self.assertEqual(report["claude"]["spokenMs"], {"median": 2000, "p95": 2200, "n": 3})
+        self.assertEqual(report["codex"]["textMs"]["median"], 4000)
+        self.assertEqual(report["codex"]["spokenMs"]["n"], 1)
+        text = ps.talk_markdown(report)
+        self.assertIn("| claude | 3 | 1000 / 1100 | 2000 / 2200 |", text)
+        self.assertIn("No Talk replies", ps.talk_markdown({}))
+
+    def test_the_page_and_server_send_and_take_the_timing(self):
+        page = (ROOT / "dashboard" / "council.js").read_text(encoding="utf-8")
+        self.assertIn("/api/talk/timing", page)
+        self.assertIn("u.onstart", page)
+        self.assertIn("/api/talk/timing", (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8"))
+
+
 class LiveSampler(unittest.TestCase):
     def fake(self):
         calls = []

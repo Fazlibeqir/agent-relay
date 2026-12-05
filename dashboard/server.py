@@ -1315,6 +1315,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = testruns.start(Handler.relay, body.get("mode"), body.get("test", ""), appapi.relay_running(Handler.relay))
                 return reply(result, 200 if result["ok"] else 409)
             if path == "/api/tests/stop": return reply(testruns.stop(Handler.relay))
+            if path == "/api/talk/timing": return reply({"ok": perfsample.record_talk_timing(body)})
             if path == "/api/leftovers/stop": return reply({"ok": True, **leftovers.stop(body.get("items"))})
             if path == "/api/storage/scan": return reply(storageinfo.state(Handler.relay, rescan=True))
             if path == "/api/storage/rotate-log":
