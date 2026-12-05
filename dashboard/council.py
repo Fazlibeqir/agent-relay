@@ -9,7 +9,7 @@ The flow per round:  draft (round 1) or revise (later rounds)  ->  every reviewe
 A reviewer that fails, hits a usage limit or writes nothing is recorded as skipped; it never fails the run."""
 import hashlib, json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, uuid
 
-import appapi, planner
+import appapi, planner, talkai
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 RUNS = {}                       # run id -> state (also saved as run.json in the run folder)
@@ -747,6 +747,18 @@ your reply
 REPLY>>>"""
 
 
+TALK_FOLLOWUP = """The owner's next words (OWNER is the person, YOU are the AI; if you were not there for an earlier line of this, it is shown too). Same rules as before: short and plain, in their language,
+numbered questions, honest, no files changed. Speech may be transcribed badly: if it looks wrong, say you did not catch it.
+<<<
+{history}
+>>>
+
+Write only your next reply, between the two marker lines, with nothing after the closing line:
+<<<REPLY
+your reply
+REPLY>>>"""
+
+
 def _talks_root(relay):
     return _runs_root(relay) / "talks"
 
@@ -838,12 +850,22 @@ def _talk_prepare(relay, tid, text, settings, ai):
     model, effort = pick_model(settings, primary)
     prompt = TALK.format(project=pathlib.Path(str(relay)).name if relay else "the project", brief=talk_brief(relay),
                          history="\n".join(("OWNER: " if m["role"] == "owner" else "YOU: ") + m["text"].replace("\n", " ") for m in history))
-    return {"conv": conv, "text": text, "prompt": prompt, "primary": primary, "model": model, "effort": effort, "found": ais[primary], "scratch": scratch}
+    mine = (conv.get("sessions") or {}).get(primary) or {}
+    session, seen = (mine.get("id") or ""), mine.get("seen", 0)
+    follow = None
+    if session and isinstance(seen, int) and 0 <= seen <= len(conv["messages"]):         # what that AI has not been told yet: the lines another AI answered, and the owner's new words
+        news = conv["messages"][seen:] + [{"role": "owner", "text": text}]
+        follow = TALK_FOLLOWUP.format(history=chr(10).join(("OWNER: " if m["role"] == "owner" else "YOU: ") + m["text"].replace(chr(10), " ") for m in news))
+    return {"conv": conv, "text": text, "prompt": prompt, "primary": primary, "model": model, "effort": effort, "found": ais[primary], "scratch": scratch,
+            "session": session if follow else "", "followup": follow}
 
 
-def _talk_finish(relay, conv, text, reply, primary):
+def _talk_finish(relay, conv, text, reply, primary, session=""):
     conv["messages"] += [{"role": "owner", "text": text, "at": time.time()}, {"role": "ai", "text": reply[:3000], "at": time.time(), "ai": primary}]
     conv["updated"] = time.time()
+    sessions = conv.setdefault("sessions", {})
+    if session: sessions[primary] = {"id": session, "seen": len(conv["messages"])}          # the next turn continues this session and sends only what it has not seen
+    else: sessions.pop(primary, None)
     _talk_save(relay, conv)
     return len(conv["messages"])
 
@@ -881,50 +903,38 @@ def talk_start(relay, tid, text, settings=None, ai=""):
 
 
 def _talk_run(relay, prep, job):
-    primary = prep["primary"]; raw = ""
+    primary = prep["primary"]
     try:
-        if primary == "claude":
-            cmd, env = planner._provider_cmd("claude", prep["found"], prep["model"], prep["scratch"], prep["effort"])
-            cmd = cmd + ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-            e = dict(os.environ); e.update(env)
-            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                                 cwd=str(prep["scratch"]), env=e, creationflags=NO_WINDOW)
-            try:
-                p.stdin.write(prep["prompt"]); p.stdin.close()
-            except OSError: pass
-            timer = threading.Timer(TALK_TIMEOUT, p.kill); timer.daemon = True; timer.start()       # ends the wait even when the AI goes quiet with its output still open
-            final = ""
-            for line in p.stdout:
-                try: ev = json.loads(line)
-                except ValueError: continue
-                if ev.get("type") == "stream_event":
-                    delta = (ev.get("event") or {}).get("delta") or {}
-                    if delta.get("type") == "text_delta":
-                        raw += delta.get("text", "")
-                        job["text"] = partial_reply(raw)
-                        if "REPLY>>>" in raw: job["complete"] = True          # the whole reply is written; the process still takes a few seconds to wind down
-                elif ev.get("type") == "result" and isinstance(ev.get("result"), str): final = ev["result"]
-            try: p.wait(timeout=10)
-            except subprocess.TimeoutExpired: p.kill(); p.wait()
-            finally: timer.cancel()
-            if final: raw = final
-            ok_exit = p.returncode == 0
-            out = raw
+        def growing(turn):
+            job["text"] = partial_reply(turn.text)
+            if "REPLY>>>" in turn.text: job["complete"] = True                  # the whole reply is written; the process still takes a few seconds to wind down
+            if not job.get("firstAt"): job["firstAt"] = time.time()
+        session = prep.get("session") or ""
+        code, turn, stopped = talkai.run(primary, prep["found"], prep["model"], prep["effort"], prep["scratch"], prep["followup"] if session else prep["prompt"], session, growing, TALK_TIMEOUT)
+        out = turn.text or turn.noise or turn.error or stopped
+        if session and (code != 0 or not _extract_reply(turn.text)) and not limit_hit(out + turn.error):
+            job.update(text="", complete=False, resumed=False)                    # the AI could not continue that session: start it again from the whole conversation, once
+            job["firstAt"] = None
+            session = ""
+            code, turn, stopped = talkai.run(primary, prep["found"], prep["model"], prep["effort"], prep["scratch"], prep["prompt"], "", growing, TALK_TIMEOUT)
+            out = turn.text or turn.noise or turn.error or stopped
         else:
-            code, out = run_ai(primary, prep["found"], prep["model"], prep["effort"], prep["prompt"], prep["scratch"], timeout=TALK_TIMEOUT)
-            ok_exit = code == 0
-        if not ok_exit and limit_hit(out):
+            job["resumed"] = bool(session)
+        ok_exit = code == 0 and not stopped
+        if not ok_exit and limit_hit(out + turn.error):
             job.update(error="%s has hit its usage limit. Try again later or pick another AI." % primary, done=True); return
-        reply = _extract_reply(out) if ok_exit else ""
+        reply = _extract_reply(turn.text) if ok_exit else ""
         if not reply:
-            job.update(error=("The AI did not answer: " + out[-300:]) if out else "The AI did not answer.", done=True); return
+            detail = (turn.error or out)[-300:]
+            job.update(error=("The AI did not answer: " + detail) if detail else "The AI did not answer.", done=True); return
         job["text"] = reply[:3000]
-        job["turns"] = _talk_finish(relay, prep["conv"], prep["text"], reply, primary)
+        job["turns"] = _talk_finish(relay, prep["conv"], prep["text"], reply, primary, turn.session)
         job["ok"] = True
     except Exception as ex:
         job["error"] = "The AI did not answer: %s" % ex
     finally:
         job["done"] = True
+        job["endedAt"] = time.time()
 
 
 def talk_poll(jid):

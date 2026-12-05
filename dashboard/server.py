@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 import about
 import accounts
 import appapi
+import azurespeech
 import watchdog
 import launcher
 import appupdate
@@ -1324,6 +1325,19 @@ class Handler(BaseHTTPRequestHandler):
                 return reply({"ok": True})
             if path == "/api/plan/upload/remove": return reply({"ok": planfiles.remove(Handler.relay, body.get("id", "")) if Handler.relay else False})
             if path == "/api/reports/remove": return reply({"ok": crashreport.remove(body.get("id", ""))})
+            # Azure Speech belongs to the person, not to a project: no project is needed
+            if path.startswith("/api/azure/"):
+                step = path[len("/api/azure/"):]
+                if step == "speak":                                      # one sentence of the reply as audio, from the person's own Azure resource; failures are plain JSON and the text stays
+                    info, audio = azurespeech.speak(body.get("text"), body.get("lang", "en"), str(body.get("id", "")))
+                    if audio: return self._send(200, audio, "audio/mpeg", {"X-Azure-Chars": info["chars"], "X-Azure-Used": info["used"], "X-Azure-Limit": info["limit"], "X-Azure-Ms": info["ms"]})
+                    return reply(info)
+                if step == "save": return reply(azurespeech.save(body.get("name"), body.get("region"), body.get("key", ""), body.get("limit"), str(body.get("id", ""))))
+                if step == "test": return reply(azurespeech.test(str(body.get("id", ""))))
+                if step == "disconnect": return reply(azurespeech.disconnect(str(body.get("id", ""))))
+                if step == "active": return reply(azurespeech.set_active(str(body.get("id", ""))))
+                if step == "retry": return reply(azurespeech.retry(str(body.get("id", ""))))
+                return reply({"ok": False, "error": "unknown request"}, 404)
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
@@ -1460,6 +1474,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply({"native": Handler.on_notify is not None, "shownAt": Handler.native_notification_shown_at})
             if p == "/api/project/recent": return reply({"ok": True, "projects": appapi.recent_projects(self.relay)})
             if p == "/api/project/windows": return reply({"supported": Handler.on_open_project is not None})
+            if p == "/api/azure/status": return reply(azurespeech.status())
             if p.startswith("/api/council/talk/stream?") and self.relay is not None: return self._talk_stream(p)
             if p.startswith("/api/council/"): return reply(self._council_get(p))
             if p == "/council.js": return self._send(200, (HERE / "council.js").read_bytes(), "text/javascript; charset=utf-8")

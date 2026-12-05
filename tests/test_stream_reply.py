@@ -88,11 +88,15 @@ class Job(unittest.TestCase):
             self.assertTrue(seen[0]["text"].startswith("First sentence."))
             self.assertTrue(self.wait(r["job"])["ok"])
 
-    def test_other_ais_answer_when_they_are_done_through_the_same_calls(self):
-        with mock.patch.object(council, "run_ai", return_value=(0, "<<<REPLY\nFrom codex.\nREPLY>>>")):
+    def test_other_ais_answer_through_their_own_streaming_output_and_keep_their_session(self):
+        lines = [json.dumps({"type": "thread.started", "thread_id": "th-1"}) + "\n",
+                 json.dumps({"type": "item.completed", "item": {"id": "i0", "type": "agent_message", "text": "<<<REPLY\nFrom codex.\nREPLY>>>"}}) + "\n",
+                 json.dumps({"type": "turn.completed"}) + "\n"]
+        with mock.patch.object(council.subprocess, "Popen", return_value=FakeProc(lines)):
             r = council.talk_start(self.project, "", "hello", settings={}, ai="codex")
             done = self.wait(r["job"])
         self.assertEqual((done["ok"], done["text"], done["ai"]), (True, "From codex.", "codex"))
+        self.assertEqual(council.talk_load(self.project, r["id"])["sessions"]["codex"], {"id": "th-1", "seen": 2})
 
     def test_a_failure_is_reported_and_nothing_is_saved(self):
         with mock.patch.object(council.subprocess, "Popen", return_value=FakeProc([event("no markers at all")], code=1)):
