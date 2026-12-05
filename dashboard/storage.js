@@ -74,8 +74,9 @@ function sgDraw(box,d){
         <div class="row2" style="margin-top:8px"><button id="sg-temp" ${scanning?"disabled":""}>Clear ${sgSize(r.temp.mb)}</button></div>`
         :'<p class="ok" style="margin:8px 0 0">Nothing old in there.</p>'}</div>`;
   }
-  box.innerHTML=title+sgGauge(d)+`<p id="sg-msg" class="small" role="status" style="margin:8px 0">${esc(SG.msg)}</p>`+body;
-  $("#sg-look").onclick=async()=>{SG.msg="";await post("/api/storage/scan",{});drawStorageTab()};
+  box.innerHTML=title+sgGauge(d)+`<div id="sg-left"></div><p id="sg-msg" class="small" role="status" style="margin:8px 0">${esc(SG.msg)}</p>`+body;
+  $("#sg-look").onclick=async()=>{SG.msg="";SG.left=null;await post("/api/storage/scan",{});drawStorageTab()};
+  sgLeftovers();
   box.querySelectorAll('input[type=checkbox][data-kind]').forEach(c=>c.onchange=()=>{const s=SG.sel[c.dataset.kind];if(c.checked)s.add(c.dataset.key);else s.delete(c.dataset.key)});
   const wire=(id,fn)=>{const b=$(id);if(b)b.onclick=fn};
   if(r){
@@ -99,4 +100,30 @@ async function sgClean(kind,names,heading,detail){
   SG.sel={copies:new Set(),old:new Set()};
   await post("/api/storage/scan",{});
   drawStorageTab();
+}
+
+/* Programs the relay's tools started and forgot (test servers, game runs, encoders, browser helpers whose parent is gone and that have run for hours). Listed, then
+   stopped only when the person presses the button; each is checked again just before. */
+async function sgLeftovers(){
+  const slot=$("#sg-left");if(!slot)return;
+  if(SG.left)sgDrawLeftovers(slot);
+  try{SG.left=await get("/api/leftovers")}catch(e){return}
+  const again=$("#sg-left");if(TAB==="storage"&&again)sgDrawLeftovers(again);
+}
+function sgDrawLeftovers(slot){
+  const d=SG.left;if(!d||!d.ok)return;
+  const n=d.items.length;
+  slot.innerHTML=`<div class="card"><b>Forgotten programs</b>
+    <p class="mute small" style="margin:4px 0 0">Programs the relay's tools started and then left running for hours, with nothing using them. Your browser, chat apps and the relay itself are never listed.</p>
+    ${n?`<p style="margin:8px 0 0">${n} program${n===1?"":"s"} using ${sgSize(d.mb)}</p>
+      <div class="row2" style="margin-top:8px"><button class="go" id="sg-left-stop">Close ${n===1?"it":"all "+n} (${sgSize(d.mb)})</button></div>
+      <details style="margin-top:6px"><summary class="small">Show what they are</summary><ul style="list-style:none;margin:8px 0 0;padding:0;max-height:220px;overflow:auto">${d.items.map(x=>`<li class="small" style="margin:4px 0" title="${esc(x.cmd)}"><b>${esc(x.label)}</b> <span class="mute">· ${esc(x.name)} · ${sgSize(x.mb)} · running ${x.hours<48?Math.round(x.hours)+" h":Math.round(x.hours/24)+" days"} · ${esc(x.why)}</span></li>`).join("")}</ul></details>`
+      :'<p class="ok" style="margin:8px 0 0">Nothing forgotten is running.</p>'}</div>`;
+  const b=$("#sg-left-stop");
+  if(b)b.onclick=async()=>{
+    if(!await RelayDialog.ask({heading:`Close ${n} forgotten program${n===1?"":"s"}?`,detail:"Each one is checked again just before it is closed. Only the listed programs are closed, nothing else.",action:"Yes, close"}))return;
+    const res=await post("/api/leftovers/stop",{items:d.items.map(x=>({pid:x.pid,started:x.started}))});
+    SG.msg=res.ok?`Closed ${res.stopped.length}, freed about ${sgSize(res.mb)}.`+(res.skipped.length?` Left ${res.skipped.length} alone (${res.skipped[0].why}).`:""):"Could not close them.";
+    SG.left=null;drawStorageTab();
+  };
 }
