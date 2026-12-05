@@ -94,9 +94,10 @@ def tests_state(relay, now=None):
             data = _json(file)
             if data:
                 cache_entries += sum(1 for value in data.values() if isinstance(value, dict))
-    slowest = {}
+    slowest, kinds = {}, {}
     for row in ran:
         slowest[row["name"]] = max(slowest.get(row["name"], 0.0), row["seconds"])
+        kinds[row["name"]] = row["kind"]
     flag = directory / ".relay" / "full-suite-needed"
     if not flag.exists():
         flag = directory / "full-suite-needed"
@@ -116,7 +117,7 @@ def tests_state(relay, now=None):
             "wallSeconds": round(run[-1]["at"] - run[0]["at"], 1) if run else 0,
             "count": len(run), "ran": len(ran), "remembered": len(run) - len(ran),
         },
-        "slowest": [{"name": n, "seconds": round(s, 1), "slow": s > SLOW_SECONDS} for n, s in sorted(slowest.items(), key=lambda x: -x[1])[:10]],
+        "slowest": [{"name": n, "seconds": round(s, 1), "slow": s > SLOW_SECONDS, "test": kinds.get(n) == "test"} for n, s in sorted(slowest.items(), key=lambda x: -x[1])[:10]],
         "godot": summary,
         "remembered": cache_entries,
         "result": result.strip()[:300],

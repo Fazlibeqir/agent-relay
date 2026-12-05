@@ -54,6 +54,24 @@ class Runs(unittest.TestCase):
         self.assertEqual(testruns.config(node.name)["all"], "npm test", "another project keeps its own")
         self.assertFalse(testruns.config(python.name)["suggested"])
 
+    def test_a_godot_project_gets_its_commands_from_the_godot_program_next_to_it(self):
+        parent = tempfile.TemporaryDirectory()
+        self.temps.append(parent)
+        root = pathlib.Path(parent.name)
+        (root / "Godot").mkdir()
+        (root / "Godot" / "Godot_v4_console.exe").write_text("", encoding="utf-8")
+        for rel in ("game/project.godot", "ops/run-checks.ps1"):
+            (root / "proj" / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / "proj" / rel).write_text("", encoding="utf-8")
+        found = testruns.suggest(root / "proj")
+        self.assertIn("run-checks.ps1", found["all"])
+        self.assertIn("Godot_v4_console.exe", found["all"])
+        self.assertIn('-Only "{test}"', found["one"])
+        (root / "proj2" / "game").mkdir(parents=True)
+        (root / "proj2" / "game" / "project.godot").write_text("", encoding="utf-8")
+        self.assertEqual(testruns.suggest(root / "proj2")["all"], "", "without a check script there is no command for everything")
+        self.assertIn("--script res://tests/{test}", testruns.suggest(root / "proj2")["one"])
+
     def test_the_command_for_one_test_must_say_where_the_name_goes(self):
         project = self.project()
         self.assertFalse(testruns.save_config(project.name, "x", "run everything")["ok"])

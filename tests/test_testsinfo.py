@@ -41,7 +41,7 @@ class Project(unittest.TestCase):
         state = testsinfo.tests_state(self.dir, now=now)
         run = state["latestRun"]
         self.assertEqual((run["count"], run["ran"], run["remembered"]), (4, 3, 1))
-        self.assertEqual(state["slowest"][0], {"name": "b_test.gd", "seconds": 12.5, "slow": True})
+        self.assertEqual(state["slowest"][0], {"name": "b_test.gd", "seconds": 12.5, "slow": True, "test": True})
         self.assertNotIn("old_test.gd", [x["name"] for x in state["slowest"]])
         self.assertEqual(len(state["days"]), 2)
 

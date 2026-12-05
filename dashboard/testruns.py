@@ -54,16 +54,40 @@ SKIP_FOLDERS = {".git", ".godot", ".relay", "node_modules", "venv", ".venv", "__
 MAX_FOUND = 600
 
 
+def _godot(relay):
+    """The Godot console program a Godot project's tests need: GODOT_BIN, else a Godot folder next to the project (the relay's own rule), else one on PATH."""
+    import shutil
+    found = os.environ.get("GODOT_BIN", "")
+    if found and pathlib.Path(found).is_file():
+        return found
+    sibling = pathlib.Path(relay).resolve().parent / "Godot"
+    if sibling.is_dir():
+        hits = sorted(sibling.glob("*console*.exe")) or sorted(sibling.glob("Godot*"))
+        if hits:
+            return str(hits[0])
+    return shutil.which("godot") or ""
+
+
 def suggest(relay):
-    """A guess at both commands from the project's own files (the same guess the project setup makes). It is shown, never run until the owner saves or uses it."""
+    """A guess at both commands from the project's own files (the same guess the project setup makes). It is used until the owner saves their own."""
     import existing
+    root = pathlib.Path(relay)
     try:
         guess = existing.detect_project(relay)
     except (OSError, ValueError):
         guess = {}
     all_cmd = guess.get("testCommand", "") or ""
     one = next((template for prefix, template in ONE_TEST if all_cmd.startswith(prefix)), "")
-    return {"all": all_cmd, "one": one, "stack": guess.get("stack", [])}
+    stack = guess.get("stack", [])
+    if not all_cmd and ((root / "project.godot").is_file() or (root / "game" / "project.godot").is_file()):
+        godot = _godot(relay)
+        project = "game" if (root / "game" / "project.godot").is_file() else "."
+        if godot and (root / "ops" / "run-checks.ps1").is_file():
+            base = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ops/run-checks.ps1 -Godot "%s"' % godot
+            all_cmd, one = base, base + ' -Only "{test}"'
+        elif godot:
+            one = '"%s" --headless --path %s --script res://tests/{test}' % (godot, project)
+    return {"all": all_cmd, "one": one, "stack": stack}
 
 
 def discover(relay):
