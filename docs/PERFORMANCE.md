@@ -21,3 +21,12 @@ Shows, live while the tab is open (every 3 seconds, and sampling stops by itself
 ## Closing the app closes what it started
 
 When the app ends (window closed, Quit app, the update restart), `appexit.py` stops the test run and the game it started that are still going, with everything they started. The relay keeps running (the Quit button says so), and the AI tools, helper services, speech engine and microphone are handled as before. Tested with real processes, including a normal interpreter exit.
+
+## The relay log
+
+`relay.log` once reached 181 MB in a real project and the app reads it on every status check. `template/relay-logs.py` now packs it away: over 20 MB it is
+copied into `relay.log.1.gz` (the older copy moves to `.2.gz`, anything older is deleted) and then emptied **in place**. It is never renamed, because the relay
+appends with `>>` and `tee -a` and Windows cannot rename a file a worker still holds open. Lines written during the copy are copied too. At most three files remain.
+The relay does this when it starts and at the start of every round (after Update Relay copies the new script); the Storage tab's **Pack the log away now** does it on
+request, also while the relay runs. Measured on the Project X relay: only `relay.log` was large; `state.json` (384 KB) holds no provider output and the live call logs
+are under 1 MB, so nothing else needed a cap.

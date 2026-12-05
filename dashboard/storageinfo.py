@@ -216,6 +216,38 @@ def scan(relay, now=None):
             "temp": {"items": sorted(temp, key=lambda r: -r["mb"])[:200], "count": len(temp), "mb": total(temp)}}
 
 
+def _logs_module():
+    """The app's own copy of relay-logs.py (the same file Update Relay puts in the project)."""
+    import importlib.util
+    import appapi
+    spec = importlib.util.spec_from_file_location("relay_logs_tool", appapi.TEMPLATE / "relay-logs.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def log_info(relay):
+    """Sizes of the relay's main log and its rotated copies (a cheap look: file sizes only)."""
+    log = pathlib.Path(relay) / "relay.log"
+    try:
+        info = _logs_module().status(log)
+    except (OSError, ValueError, ImportError):
+        return {"bytes": 0, "logBytes": 0, "files": []}
+    return {**info, "mb": round(info["bytes"] / 1048576, 1), "logMb": round(info["logBytes"] / 1048576, 1)}
+
+
+def rotate_log(relay):
+    """Rotate the project's relay.log now, even when it is small. Safe while the relay runs: the file is copied and emptied in place, never renamed."""
+    log = pathlib.Path(relay) / "relay.log"
+    if not log.is_file():
+        return {"ok": False, "error": "This project has no relay log yet."}
+    try:
+        done = _logs_module().rotate(log, force=True)
+    except (OSError, ValueError, ImportError) as exc:
+        return {"ok": False, "error": "Could not rotate the log: %s" % str(exc)[:160]}
+    return {"ok": True, **done, **log_info(relay)}
+
+
 def _note(key, what, on, outcome="", detail="", since=None):
     ACTIVITY[key] = {"what": what, "on": on, "outcome": outcome, "detail": detail, "since": since or time.time(), "endedAt": None if on else time.time()}
 
@@ -251,6 +283,7 @@ def state(relay, rescan=False):
         out = {"project": True, "scanning": entry["scanning"], "error": entry["error"], "result": entry["result"]}
     out["disk"] = disk(relay)           # the free space is always live
     out["memory"] = memory()
+    out["log"] = log_info(relay)
     return out
 
 
