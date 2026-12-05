@@ -108,6 +108,7 @@ judge_pending() {  # approvals.mode = auto: an AI judge answers each undecided r
   while IFS='|' read -r id typ _a; do
     [ -n "$id" ] || continue
     if { [ "$typ" = commit-sensitive ] || [ "$typ" = push ]; } && [ "${S_APPROVALS_SECRETS:-0}" != 1 ]; then continue; fi   # secrets and uploads stay with the person
+    [ "$typ" != lane-changes ] || continue                                                                                   # what to do with someone's edited files is the person's call
     prompt=$(python relay-pick.py req judge-prompt "$id" | tr -d '\r')
     if [ -n "${S_JUDGE_PROVIDER:-}" ]; then ROLE_NOW=judge tool_run "$S_JUDGE_PROVIDER" "$prompt" "${S_JUDGE_MODEL:-auto}" "${S_JUDGE_EFFORT:-auto}"; out=$LAST_OUT
     else claude_run reviewer "$prompt"; out=$LAST_OUT; fi
@@ -122,7 +123,7 @@ judge_pending() {  # approvals.mode = auto: an AI judge answers each undecided r
 }
 
 handle_requests() {  # handle_requests [wait]: with 'wait', pause (up to APPROVAL_WAIT s) while the person has undecided requests; then carry out what was decided
-  local pend waited=0 line id typ rc files msg res by
+  local pend waited=0 line id typ rc files msg res by lane
   judge_pending
   if [ "${1:-}" = wait ]; then
     pend=$(python relay-pick.py req pending | tr -d '\r')
@@ -152,6 +153,8 @@ handle_requests() {  # handle_requests [wait]: with 'wait', pause (up to APPROVA
           res=$(git push origin "$BRANCH" 2>&1 | tail -n 3 | tr '\n' ' '); log "approved by $by — push of $BRANCH: $res"
         else res="no online repository is connected (no 'origin')"; log "approved push could not run: $res"; fi;;
       push:denied) res="not pushed"; log "denied by $by — push";;
+      lane-changes:approved) lane=$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('task',''))" "$line" | tr -d ''); relay_runtime lane-decide "$lane" keep >/dev/null 2>&1; res="kept the changed files of the $lane lane"; log "approved by $by — $res";;
+      lane-changes:denied) lane=$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('task',''))" "$line" | tr -d ''); relay_runtime lane-decide "$lane" discard >/dev/null 2>&1; res="discarded the $lane lane"; log "denied by $by — $res";;
       *:approved) res="approved: the builder is told in its next prompt"; log "approved by $by — $typ";;
       *:denied) res="denied: the builder is told in its next prompt"; log "denied by $by — $typ";;
     esac

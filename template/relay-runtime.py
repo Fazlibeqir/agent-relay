@@ -633,6 +633,140 @@ class Runtime:
             return "blocked"
         return "building" if state["buildFiles"] == files else "blocked"
 
+    # ---- parallel lanes: what each lane was doing, so an interrupted round can be picked up again
+    LANE_ID = re.compile(r"^T\d+[a-z]?$")
+    LANE_LOOP_FILES = ("CURRENT_TASK.md", "REVIEW.md", "relay-commit.txt", "relay-builder.identity", ".relay-lane-said", ".handoff.tmp")
+
+    def lane_path(self, lane):
+        if not isinstance(lane, str) or not self.LANE_ID.fullmatch(lane):
+            raise ValueError("Invalid lane")
+        return self.directory / "lanes" / (lane + ".json")
+
+    def lane_record(self, lane):
+        return read_json(self.lane_path(lane), None)
+
+    def lane_snapshot(self, worktree):
+        """The lane's committed head plus the uncommitted and new files in its worktree ({name: sha256}), leaving out the relay's own loop files and caches."""
+        tree = Path(worktree)
+        head = git(tree, "rev-parse", "HEAD")
+        names = set(filter(None, git(tree, "diff", "--name-only", "-z", "HEAD").split("\0")))
+        names |= set(filter(None, git(tree, "ls-files", "--others", "--exclude-standard", "-z").split("\0")))
+        files = {}
+        for name in sorted(names):
+            if name in self.LANE_LOOP_FILES or re.search(r"(?:^|/)__pycache__/|\.py[co]$", name):
+                continue
+            path = tree / name
+            files[name] = digest(path) if path.is_file() and not path.is_symlink() else None
+        return {"head": head, "files": files}
+
+    @synchronized
+    def lane_start(self, lane, provider, branch, worktree, base):
+        atomic_json(self.lane_path(lane), {"lane": lane, "task": lane, "provider": provider, "branch": branch, "worktree": str(worktree), "base": base,
+                                           "stage": "building", "updatedAt": time.time()})
+
+    @synchronized
+    def lane_built(self, lane):
+        """The lane's builder finished: remember exactly what it left, so the same build is only reused while nothing has touched it."""
+        record = self.lane_record(lane)
+        if not record:
+            return
+        record.update(stage="built", snapshot=self.lane_snapshot(record["worktree"]), updatedAt=time.time())
+        record.pop("decision", None)
+        atomic_json(self.lane_path(lane), record)
+
+    @synchronized
+    def lane_stage(self, lane, stage):
+        record = self.lane_record(lane)
+        if record and stage in ("building", "built", "integrating"):
+            record.update(stage=stage, updatedAt=time.time())
+            atomic_json(self.lane_path(lane), record)
+
+    @synchronized
+    def lane_forget(self, lane):
+        self.lane_path(lane).unlink(missing_ok=True)
+
+    def lane_changes(self, record):
+        """Files that differ between what the lane's build left and what is in the worktree now."""
+        now = self.lane_snapshot(record["worktree"])
+        then = record["snapshot"]
+        changed = {n for n in set(then["files"]) | set(now["files"]) if then["files"].get(n) != now["files"].get(n)}
+        if now["head"] != then["head"]:
+            changed |= set(filter(None, git(Path(record["worktree"]), "diff", "--name-only", "-z", then["head"], now["head"]).split("\0")))
+        return now, sorted(changed)
+
+    @synchronized
+    def lane_inspect(self, lane):
+        """What to do with a lane a stopped run left behind: none (not recorded), gone (its worktree or branch no longer exists), merged (already in the project),
+        continue (its builder was interrupted: keep the unfinished edits for the next builder), reuse (the finished build is exactly as it was: merge and test it
+        without calling a builder again), decide (files changed after the build was recorded: nothing runs on the lane until the person chooses), discard (the person
+        chose to throw it away)."""
+        record = self.lane_record(lane)
+        if not record:
+            return {"verdict": "none"}
+        tree = Path(record["worktree"])
+        if record.get("discard"):
+            return {"verdict": "discard", "record": record}
+        try:
+            git(self.root, "rev-parse", "--verify", "-q", "refs/heads/" + record["branch"])
+            if not (tree / ".git").exists():
+                raise ValueError("worktree")
+        except ValueError:
+            return {"verdict": "gone", "record": record}
+        tip = git(self.root, "rev-parse", "refs/heads/" + record["branch"])
+        if record.get("stage") in ("built", "integrating") and tip != record["base"]                 and subprocess.run(["git", "-C", str(self.root), "merge-base", "--is-ancestor", tip, "HEAD"], capture_output=True).returncode == 0:
+            return {"verdict": "merged", "record": record}
+        if record.get("stage") == "building" or "snapshot" not in record:
+            return {"verdict": "continue", "record": record}
+        now, changed = self.lane_changes(record)
+        if not changed:
+            return {"verdict": "reuse", "record": record}
+        # the relay's own commit of the builder's files (stage "integrating") only moves files it already recorded into history: still the same build
+        if record.get("stage") == "integrating" and not now["files"] and set(changed) <= set(record["snapshot"]["files"]) \
+                and subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", record["snapshot"]["head"], now["head"]], capture_output=True).returncode == 0:
+            return {"verdict": "reuse", "record": record}
+        if not record.get("decision", {}).get("needed"):
+            record["decision"] = {"needed": True, "changed": changed[:40], "at": time.time()}
+            atomic_json(self.lane_path(lane), record)
+            self.lane_event(lane, "blocked", "%s: files changed after its build was recorded (%s). Nothing runs on it until you choose to keep the changes or discard the lane."
+                            % (lane, ", ".join(changed[:6]) + (" and more" if len(changed) > 6 else "")))
+            # the person decides in the app, like any other request: Accept keeps the changes, Deny discards the lane
+            atomic_json(self.root / "relay-requests" / ("lane-" + lane + ".json"), {
+                "type": "lane-changes", "task": lane, "status": "pending", "executed": False,
+                "action": "Keep the changed files of the interrupted %s build?" % lane,
+                "why": "The lane held a finished build. These files differ from what was recorded: " + ", ".join(changed[:12]) + (" and more" if len(changed) > 12 else ""),
+                "files": changed[:30]})
+        return {"verdict": "decide", "record": record, "changed": record["decision"]["changed"]}
+
+    def lane_event(self, lane, kind, message):
+        state = self.state()
+        state["task"] = state.get("task", "")
+        self.event(state, kind, message)
+        self.save(state)
+
+    @synchronized
+    def lane_decide(self, lane, choice):
+        record = self.lane_record(lane)
+        if not record:
+            raise ValueError("No such lane")
+        if choice == "discard":
+            record["discard"] = True
+        elif choice == "keep":
+            record.update(stage="built", snapshot=self.lane_snapshot(record["worktree"]), updatedAt=time.time())
+            record.pop("decision", None)
+        else:
+            raise ValueError("Choose keep or discard")
+        atomic_json(self.lane_path(lane), record)
+
+    def lanes(self):
+        """Every recorded lane for the dashboard: [{lane, provider, stage, decision}]."""
+        out = []
+        for path in sorted((self.directory / "lanes").glob("T*.json")) if (self.directory / "lanes").is_dir() else []:
+            record = read_json(path, None)
+            if record:
+                out.append({"lane": record["lane"], "provider": record.get("provider"), "stage": record.get("stage"), "decision": record.get("decision") or None,
+                            "discard": bool(record.get("discard"))})
+        return out
+
     @synchronized
     def checkpoint(self, phase, task="", command="", exit_code=None):
         state = self.state()
@@ -724,7 +858,13 @@ class Runtime:
         state = self.state()
         phase = state.get("phase")
         if phase == "notion-review-in-flight":
-            self.event(state, "blocked", "Notion review may have written to the board. Reconcile the board and local task before retrying.")
+            verdict = self.board_probe(state)
+            if verdict == "landed":
+                self.event(state, "recovered", "The interrupted Notion review already reached the board (its note is in the review queue). The write is not repeated.")
+                self._finish_landed_board_review(state)
+                self.save(state)
+                return "idle"
+            self.event(state, "blocked", "Notion review may have written to the board (the local review queue shows no new note for the task, so the relay cannot tell). Reconcile the board and local task before retrying.")
             self.save(state)
             return "blocked"
         if phase == "notion-review-ready":
@@ -737,6 +877,27 @@ class Runtime:
             self.save(state)
             return "blocked"
         return self._resume(command, recover_build=False)
+
+    def board_probe(self, state):
+        """Did an interrupted board review already change the board? landed = the review queue holds a new note for this task, so the write happened (do not repeat it);
+        unknown = nothing local shows it either way. The relay cannot read the Notion board itself, so a review that ended in an error or was cut off may still have
+        written there: the person reconciles before it is repeated."""
+        task = state.get("task", "")
+        if re.fullmatch(r"T\d+[a-z]?", task) and self.review_queue_note(task, state.get("boardQueueBefore", [])):
+            return "landed"
+        return "unknown"
+
+    def _finish_landed_board_review(self, state):
+        call = next((c for c in state["calls"] if c["id"] == state.get("boardReviewCall")), None)
+        note = self.review_queue_note(state.get("task", ""), state.get("boardQueueBefore", []))
+        path = self.root / "tasks" / (state.get("task", "") + ".md")
+        if call and call.get("outcome") == "running":
+            call.update(outcome="interrupted", endedAt=time.time())
+        if note and "NEEDS OWNER" not in note and path.is_file() and state.get("evidence") and call:
+            self.publish_review(state, path, note, call["id"])
+        state["phase"] = "idle"
+        for key in ("activeCall", "boardReviewCall"):
+            state.pop(key, None)
 
     @synchronized
     def board_check(self, command):
@@ -1060,7 +1221,8 @@ def main():
     parser.add_argument("--root", default=".")
     parser.add_argument("--build", default="")
     parser.add_argument("action", choices=["eligible", "begin", "finish", "checkpoint", "resume", "guard", "restore", "summary", "event", "claim", "artifact",
-                                          "board-ready", "board-resume", "board-check", "board-reconcile", "routing"])
+                                          "board-ready", "board-resume", "board-check", "board-reconcile", "routing",
+                                          "lane-start", "lane-built", "lane-stage", "lane-inspect", "lane-field", "lane-decide", "lane-forget", "lane-held", "lanes"])
     parser.add_argument("args", nargs="*")
     opts = parser.parse_args()
     runtime = Runtime(opts.root)
@@ -1084,6 +1246,17 @@ def main():
         elif opts.action == "restore": runtime.restore_review()
         elif opts.action == "summary": print(json.dumps(runtime.summary()))
         elif opts.action == "routing": print(json.dumps(runtime.routing()))
+        elif opts.action == "lane-start": runtime.lane_start(*args)
+        elif opts.action == "lane-built": runtime.lane_built(args[0])
+        elif opts.action == "lane-stage": runtime.lane_stage(args[0], args[1])
+        elif opts.action == "lane-inspect": print(runtime.lane_inspect(args[0])["verdict"])
+        elif opts.action == "lane-field": print((runtime.lane_record(args[0]) or {}).get(args[1], ""))
+        elif opts.action == "lane-decide": runtime.lane_decide(args[0], args[1])
+        elif opts.action == "lane-forget": runtime.lane_forget(args[0])
+        elif opts.action == "lane-held":
+            record = runtime.lane_record(args[0]) or {}
+            print("held" if record.get("decision", {}).get("needed") or record.get("stage") in ("built", "integrating") else "free")
+        elif opts.action == "lanes": print(json.dumps(runtime.lanes()))
         elif opts.action == "event":
             runtime.emit(args[0], args[1])
         return 0

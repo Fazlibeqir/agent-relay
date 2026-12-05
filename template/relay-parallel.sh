@@ -20,13 +20,48 @@ par_cleanup_lane() {  # par_cleanup_lane <id>: remove a lane's worktree and bran
   git worktree remove --force "$dir" >/dev/null 2>&1
   rm -rf "$dir" 2>/dev/null
   git branch -D "$branch" >/dev/null 2>&1
+  relay_runtime lane-forget "$1" >/dev/null 2>&1
   return 0
 }
 
-par_sweep() {  # lanes left behind by a stopped run
-  local b
+par_sweep() {  # lanes left behind by a stopped run that nothing recorded (a lane with a record is looked at by par_recover, and one waiting for a decision is never swept)
+  local b id
   git worktree prune >/dev/null 2>&1
-  for b in $(git for-each-ref --format='%(refname:short)' "refs/heads/$BRANCH-lane-*" 2>/dev/null); do par_cleanup_lane "${b#"$BRANCH"-lane-}"; done
+  for b in $(git for-each-ref --format='%(refname:short)' "refs/heads/$BRANCH-lane-*" 2>/dev/null); do
+    id=${b#"$BRANCH"-lane-}
+    [ -f ".relay/lanes/$id.json" ] || par_cleanup_lane "$id"
+  done
+  return 0
+}
+
+par_recover() {  # lanes an interrupted run left behind, each judged by what the relay recorded about it (relay-runtime.py lane-inspect)
+  local f id verdict prov dir branch main
+  par_recovered=0
+  handle_requests                         # a decision you made while the relay was stopped (keep or discard a lane) is carried out first
+  git worktree prune >/dev/null 2>&1
+  main=$(pwd -P)
+  for f in .relay/lanes/T*.json; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .json); dir="$(par_lanes_root)/$id"; branch=$(par_branch "$id")
+    verdict=$(relay_runtime lane-inspect "$id" 2>/dev/null | tr -d '')
+    case "$verdict" in
+      reuse)
+        prov=$(relay_runtime lane-field "$id" provider | tr -d '')
+        log "round $round — $id: its finished $prov build survived the interruption unchanged; it is merged and tested without calling a builder again"
+        if par_integrate "$id" "$prov" "$dir" "$branch" 0; then par_recovered=$((par_recovered + 1)); fi
+        par_cleanup_lane "$id";;
+      continue)
+        prov=$(relay_runtime lane-field "$id" provider | tr -d '')
+        log "round $round — $id: its $prov build was interrupted; the unfinished edits are kept for the next builder of the task"
+        (cd "$dir" && RELAY_LIVE_DIR="$main" par_lane_handoff "$id" "$prov")
+        par_cleanup_lane "$id";;
+      merged) log "round $round — $id: already merged into the project; its lane is removed"; par_cleanup_lane "$id";;
+      discard) log "round $round — $id: discarded at your request"; par_cleanup_lane "$id";;
+      gone) par_cleanup_lane "$id";;
+      decide) log "round $round — $id: files in its lane changed after the build was recorded; nothing runs on it until you keep or discard it (Overview or: python relay-runtime.py lane-decide $id keep|discard)";;
+    esac
+  done
+  par_sweep
   return 0
 }
 
@@ -69,10 +104,12 @@ par_plan() {  # par_plan "<workers>": ask the dispatcher; the validated lanes ('
 
 par_prepare() {  # par_prepare <id> <dir> <branch>: a worktree on a new branch at HEAD, with the task as its CURRENT_TASK.md (and earlier review feedback)
   local main; main=$(pwd -P)
+  if [ "$(relay_runtime lane-held "$1" 2>/dev/null | tr -d '')" = held ]; then log "round $round — $1: an earlier build of it is waiting to be merged or for your decision; no new lane"; return 1; fi
   par_cleanup_lane "$1"
   mkdir -p "$(dirname "$2")" || return 1
   git worktree add -q -b "$3" "$2" HEAD >/dev/null 2>&1 || return 1
   python relay-parallel.py task . "$1" > "$2/$TASK_FILE" || return 1
+  relay_runtime lane-start "$1" "${4:-}" "$3" "$2" "$(git rev-parse HEAD)" >/dev/null 2>&1
   if [ -f ".relay/lane-feedback/$1.md" ]; then cp ".relay/lane-feedback/$1.md" "$2/$REVIEW_FILE"; fi
   # an AI that stopped on its usage limit while it built this task left its edits and its session: the next builder carries on from there
   if [ -f ".relay/handoff/$1.patch" ]; then
@@ -143,6 +180,7 @@ par_integrate() {  # par_integrate <id> <provider> <dir> <branch> <rc>: merge, t
   if [ "$rc" -eq 75 ]; then log "round $round — $id: $prov is out of usage; the task stays open"; return 1; fi
   if [ "$rc" -ne 0 ]; then par_failed "$id" "$prov could not finish the build (exit $rc)"; return 1; fi
   cp relay-pick.py "$dir/" 2>/dev/null        # apply_builder_commit asks it which listed files may hold secrets
+  relay_runtime lane-stage "$id" integrating >/dev/null 2>&1
   (cd "$dir" && task="$id" apply_builder_commit)
   if [ -d "$dir/relay-requests" ]; then mkdir -p relay-requests; cp -n "$dir"/relay-requests/*.json relay-requests/ 2>/dev/null; fi
   n=$(git rev-list --count "HEAD..$branch" 2>/dev/null || echo 0)
@@ -225,7 +263,7 @@ side_start() {
   for line in "${lanes[@]}"; do
     line=${line%$'\r'}; id=${line%%|*}; prov=${line##*|}
     dir="$(par_lanes_root)/$id"; branch=$(par_branch "$id")
-    if ! par_prepare "$id" "$dir" "$branch"; then log "round $round — side lane $id: could not prepare its worktree"; par_cleanup_lane "$id"; continue; fi
+    if ! par_prepare "$id" "$dir" "$branch" "$prov"; then log "round $round — side lane $id: could not prepare its worktree"; par_cleanup_lane "$id"; continue; fi
     [ "$prov" = codex ] || par_count_call "$prov"
     log "round $round — side lane: $id goes to $prov while $main builds $task ($mode)"
     ( RELAY_LIVE_DIR="$PWD" AGENT_TIMEOUT=$(( ${S_SIDE_WAIT:-60} * 60 )) par_lane_build "$id" "$prov" "$dir" "$PWD/$LOG" ) &
@@ -242,6 +280,7 @@ side_finish() {
   log "round $round — waiting for ${#SIDE_PIDS[@]} side lane(s), then each is merged, tested and reviewed on its own"
   for i in "${!SIDE_PIDS[@]}"; do
     wait "${SIDE_PIDS[$i]}"; rc=$?
+    [ "$rc" -ne 0 ] || relay_runtime lane-built "${SIDE_IDS[$i]}" >/dev/null 2>&1
     if par_integrate "${SIDE_IDS[$i]}" "${SIDE_PROVS[$i]}" "${SIDE_DIRS[$i]}" "${SIDE_BRANCHES[$i]}" "$rc"; then merged=$((merged + 1)); fi
     par_cleanup_lane "${SIDE_IDS[$i]}"
   done
@@ -257,6 +296,8 @@ parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller 
     log "round $round — unfinished parallel work needs serial repair before new lanes"
     return 1
   fi
+  par_recover
+  if [ "$par_recovered" -gt 0 ]; then log "round $round — $par_recovered interrupted lane(s) were recovered and reviewed; new lanes start next round"; return 0; fi
   workers=$(par_workers)
   set -- $workers
   if [ "$#" -lt 2 ]; then log "round $round — parallel mode needs two available builders (have: ${workers:-none}); one task at a time this round"; return 1; fi
@@ -269,14 +310,14 @@ parallel_round() {  # 0 when a parallel round ran, 1 when it cannot (the caller 
   for line in "${lanes[@]}"; do
     line=${line%$'\r'}; id=${line%%|*}; prov=${line##*|}
     dir="$(par_lanes_root)/$id"; branch=$(par_branch "$id")
-    if ! par_prepare "$id" "$dir" "$branch"; then log "round $round — $id: could not prepare its worktree"; par_cleanup_lane "$id"; continue; fi
+    if ! par_prepare "$id" "$dir" "$branch" "$prov"; then log "round $round — $id: could not prepare its worktree"; par_cleanup_lane "$id"; continue; fi
     [ "$prov" = codex ] || par_count_call "$prov"
     log "round $round — $id: $prov builds in its own worktree"
     ( RELAY_LIVE_DIR="$PWD" par_lane_build "$id" "$prov" "$dir" "$PWD/$LOG" ) &
     pids+=($!); ids+=("$id"); provs+=("$prov"); dirs+=("$dir"); branches+=("$branch")
   done
   [ "${#pids[@]}" -gt 0 ] || return 1
-  for i in "${!pids[@]}"; do wait "${pids[$i]}"; rcs[$i]=$?; done
+  for i in "${!pids[@]}"; do wait "${pids[$i]}"; rcs[$i]=$?; [ "${rcs[$i]}" -ne 0 ] || relay_runtime lane-built "${ids[$i]}" >/dev/null 2>&1; done
   for i in "${!ids[@]}"; do
     if par_integrate "${ids[$i]}" "${provs[$i]}" "${dirs[$i]}" "${branches[$i]}" "${rcs[$i]}"; then merged=$((merged + 1)); fi
     par_cleanup_lane "${ids[$i]}"

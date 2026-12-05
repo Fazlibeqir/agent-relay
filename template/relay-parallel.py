@@ -44,9 +44,10 @@ def candidates(repo, exclude=()):
     tasks = sorted(pick.load(repo), key=lambda task: pick.scheduling(task, runtime))
     parked = pick.parked(repo)
     state = {t["id"]: t["state"] for t in tasks}
+    held = pick.waiting_lanes(repo)
     out = []
     for t in tasks:
-        if not pick.eligible(t) or t["id"] in parked or t["id"] in exclude: continue
+        if not pick.eligible(t) or t["id"] in parked or t["id"] in exclude or t["id"] in held: continue
         if t["parallelFailures"] >= 2: continue
         blockers = [d for d in depends_on(t) if state.get(d) == "todo"]
         if blockers: continue
