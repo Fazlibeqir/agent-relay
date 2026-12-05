@@ -165,7 +165,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 
 <div id="dash" hidden>
   <nav class="dashboard-nav" aria-label="Project">
-    <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tests">Tests</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
+    <div class="dashboard-tabs"><button class="tab on" data-tab="overview" aria-current="page">Overview</button><button class="tab" data-tab="plan">Plan</button><button class="tab" data-tab="tests">Tests</button><button class="tab" data-tab="storage">Storage</button><button class="tab" data-tab="tasks">Tasks</button><button class="tab" data-tab="setup">AIs &amp; settings</button></div>
     <div class="row2 dashboard-actions" role="group" aria-label="Project actions">
       <button id="btnopenproject" hidden>Open another project</button>
       <button id="btnlaunch" class="go" hidden>&#9654; Launch</button>
@@ -234,6 +234,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
   <div id="tab-plan" hidden></div>
 
   <div id="tab-tests" hidden></div>
+  <div id="tab-storage" hidden></div>
 
   <div id="tab-tasks" hidden></div>
 
@@ -272,6 +273,7 @@ table.tt{width:100%;border-collapse:collapse}table.tt td{padding:7px 8px 7px 0;b
 <script src="/dialogs.js"></script>
 <script src="/council.js"></script>
 <script src="/tests.js"></script>
+<script src="/storage.js"></script>
 <script>
 /* LIVE-VIEW-BEGIN */
 const liveMarkup=new WeakMap();
@@ -839,8 +841,8 @@ function renderStep(){[null,stepTools,stepProject,stepPlan,stepModels,stepStart]
 /* ------------------------------------------------------------ dashboard */
 const TASK_PAGE_SIZES=[25,50,100];
 let TAB="overview",TT={filter:"todo",q:"",page:1,pageSize:TASK_PAGE_SIZES[0],showAI:false,openTask:false};
-function showTab(n){TAB=n;document.querySelectorAll(".tab").forEach(b=>{const active=b.dataset.tab===n;b.classList.toggle("on",active);b.setAttribute("aria-current",active?"page":"false")});["overview","plan","tests","tasks","setup"].forEach(x=>$("#tab-"+x).hidden=x!==n);
-  if(n==="plan")drawPlanTab();if(n==="tests")drawTestsTab();if(n==="tasks")drawTasksTab();if(n==="setup"){drawDashTools();if(!window.SETDIRTY)loadSettings();drawPhones()}}
+function showTab(n){TAB=n;document.querySelectorAll(".tab").forEach(b=>{const active=b.dataset.tab===n;b.classList.toggle("on",active);b.setAttribute("aria-current",active?"page":"false")});["overview","plan","tests","storage","tasks","setup"].forEach(x=>$("#tab-"+x).hidden=x!==n);
+  if(n==="plan")drawPlanTab();if(n==="tests")drawTestsTab();if(n==="storage")drawStorageTab();if(n==="tasks")drawTasksTab();if(n==="setup"){drawDashTools();if(!window.SETDIRTY)loadSettings();drawPhones()}}
 /* ------------------------------------------------------------ phones: pairing and paired devices (the phone page is /phone) */
 let PHONE_PAIR=null,PHONE_TIMER=null,PHONE_SEEN=0;
 function ago(t){if(!t)return"never";const s=Date.now()/1000-t;return s<90?"just now":s<5400?Math.round(s/60)+" min ago":s<129600?Math.round(s/3600)+" h ago":Math.round(s/86400)+" days ago"}
@@ -1070,7 +1072,7 @@ function renderLive(s){
   const now=Date.now()/1000-off;
   const ph="-"+((Date.now()%2400)/1000).toFixed(2)+"s";            /* every animation shares one 2.4 s clock, so a redraw does not restart the motion */
   let working=0,finished=0;
-  const ICON={Dispatcher:"🧭",Builder:"🔨",Reviewer:"🔍",Advisor:"💡",Relay:"⚙️",Plan:"🗺️",Tests:"🧪"};
+  const ICON={Dispatcher:"🧭",Builder:"🔨",Reviewer:"🔍",Advisor:"💡",Relay:"⚙️",Plan:"🗺️",Tests:"🧪",Storage:"🧹"};
   const lastCall=role=>{for(let i=calls.length-1;i>=0;i--)if(calls[i].role===role)return calls[i];return null};
   const ago=t=>t?fmt(Math.max(0,now-t))+" ago":"";
   const nameOf=id=>(byId[id]&&byId[id].name)||id||"";
@@ -1098,7 +1100,7 @@ function renderLive(s){
   const rows=[];
   /* what else is going on in this project: the relay's own step, an AI plan, a test run from the Tests tab */
   const actNode=(a,i,wire)=>{const on=!!a.on,out=a.outcome||"",good=out==="done"||out==="passed",bad=out==="failed";
-    const tag={relay:"Relay",plan:"Plan",tests:"Tests"}[a.kind]||a.title||"Activity";
+    const tag={relay:"Relay",plan:"Plan",tests:"Tests",storage:"Storage"}[a.kind]||a.title||"Activity";
     const el=a.since?fmt(Math.max(0,now-a.since)):"";
     const st=on?`<span class="dot on"></span>${esc(a.kind==="relay"?"working":"running")} · ${el}`:`<span class="mute">${esc(out||"finished")}${el&&!good&&!bad?" · "+el:""}</span>`;
     let h=node(tag,"",`<div class="who">${esc(a.what||"")}</div><div class="st">${st}</div>${a.detail?`<div class="act">› ${esc(a.detail)}</div>`:""}`,on,"act-"+a.kind+i,good||bad,!!wire,bad?"FAILED":out==="stopped"?"STOPPED":"DONE ✓");

@@ -56,7 +56,18 @@ def tests_item(status, now):
             "outcome": "" if running else state, "detail": _last_line(status.get("output"))}
 
 
-def activity(relay, state, now=None, runs=None, runs_root=None, tests_status=None):
+def storage_item(info, now):
+    """The Storage tab looking for old files or cleaning up (by a button or by an AI calling the same thing); a finished one stays for RECENT seconds."""
+    if not info:
+        return None
+    on = bool(info.get("on"))
+    if not on and now - (info.get("endedAt") or 0) > RECENT:
+        return None
+    return {"kind": "storage", "title": "Storage", "what": info.get("what") or "Storage", "since": info.get("since"), "on": on, "outcome": "" if on else info.get("outcome") or "done",
+            "detail": str(info.get("detail") or "")[:140]}
+
+
+def activity(relay, state, now=None, runs=None, runs_root=None, tests_status=None, storage=None):
     """The items for one project. `runs`, `runs_root` and `tests_status` default to the live app's own; tests pass their own."""
     now = time.time() if now is None else now
     if runs is None or runs_root is None or tests_status is None:
@@ -65,5 +76,8 @@ def activity(relay, state, now=None, runs=None, runs_root=None, tests_status=Non
         runs = list(council.RUNS.values()) if runs is None else runs
         runs_root = council._runs_root(relay) if runs_root is None else runs_root
         tests_status = testruns.status(relay, tail=2000) if tests_status is None else tests_status
-    items = [relay_item(state)] + plan_items(relay, runs, now, pathlib.Path(runs_root)) + [tests_item(tests_status, now)]
+    if storage is None:
+        import storageinfo
+        storage = storageinfo.activity(relay)
+    items = [relay_item(state)] + plan_items(relay, runs, now, pathlib.Path(runs_root)) + [tests_item(tests_status, now), storage_item(storage, now)]
     return [x for x in items if x]

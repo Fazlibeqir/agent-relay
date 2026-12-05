@@ -55,6 +55,15 @@ class Activity(unittest.TestCase):
         self.assertEqual(self.items(tests=done)[0]["outcome"], "failed")
         self.assertEqual(self.items(tests=dict(done, endedAt=NOW - live.RECENT - 5)), [])
 
+    def test_storage_work_shows_while_it_runs_and_for_a_few_minutes_after(self):
+        def items(info):
+            return live.activity("/p", {"alive": False}, NOW, [], ROOT, {"state": "none"}, info)
+        working = items({"what": "Looking for old files", "on": True, "since": NOW - 4})
+        self.assertEqual((working[0]["kind"], working[0]["on"], working[0]["what"]), ("storage", True, "Looking for old files"))
+        done = items({"what": "Clearing leftovers", "on": False, "outcome": "done", "detail": "3.2 GB freed", "since": NOW - 30, "endedAt": NOW - 20})
+        self.assertEqual((done[0]["outcome"], done[0]["detail"]), ("done", "3.2 GB freed"))
+        self.assertEqual(items({"what": "x", "on": False, "outcome": "done", "endedAt": NOW - live.RECENT - 1}), [])
+
     def test_all_three_can_show_at_once_in_a_fixed_order(self):
         state = {"alive": True, "phase": {"kind": "BUILD", "label": "Building", "since": NOW - 60}}
         kinds = [x["kind"] for x in self.items(state, [run()], {"state": "running", "label": "All tests", "startedAt": NOW - 5, "output": ""})]
