@@ -458,6 +458,8 @@ def build_state(relay, providers):
         row["usage"] = (codex_usage() if kind == "codex-session-log" else claude_usage(relay) if kind == "claude-stream"
                         else copilot_usage(relay, fb.get(pid)) if kind == "copilot-sessions" else backup_usage(relay, fb.get(pid)) if kind == "backup-calls" else None)
         state["providers"].append(row)
+    mem = next((e for e in reversed(run) if "parallel: waiting for memory" in e["msg"]), None)      # the relay held lanes back because memory is tight (relay-memory.py)
+    state["memoryNote"] = {"ts": mem["ts"], "msg": short(re.sub(r"^round \d+ — parallel: ", "", mem["msg"]), 220)} if mem and now - mem["t"] < 1800 else None
     state["done"] = [{"ts": e["ts"], "msg": short(e["msg"], 150)} for e in run if kind_of(e["msg"]) == "ROUND_DONE" or e["msg"].startswith("committed for")][-8:]
     state["broke"] = [{"ts": e["ts"], "msg": short(e["msg"], 160)} for e in run if RED.search(e["msg"]) and not e["msg"].startswith("test command")][-6:]
     q = relay / "PLAYTEST_QUEUE.md"

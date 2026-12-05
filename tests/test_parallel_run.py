@@ -109,7 +109,7 @@ class ParallelRun(unittest.TestCase):
     def run_relay(self, **env):
         self.git("add", "-A")
         self.git("commit", "-qm", "ready", "--allow-empty")
-        full = {**os.environ, "MAX_ROUNDS": "1", "AGENT_TIMEOUT": "60", "MOCK_ROOT": self.mock.as_posix(), "MOCK_PLAN": json.dumps(PLAN),
+        full = {**os.environ, "MAX_ROUNDS": "1", "AGENT_TIMEOUT": "60", "RELAY_MEMORY_FAKE": "16000", "MOCK_ROOT": self.mock.as_posix(), "MOCK_PLAN": json.dumps(PLAN),
                 "CLAUDE_BIN": (self.mock / "claude").as_posix(), "CODEX_BIN": (self.mock / "codex").as_posix(),
                 "COPILOT_BIN": (self.mock / "copilot").as_posix(), "OPENCODE_BIN": (self.mock / "opencode").as_posix(), **env}
         return subprocess.run([self.bash, "./relay-files.sh", "."], cwd=self.root, env=full, capture_output=True, text=True, encoding="utf-8", timeout=180)
@@ -261,6 +261,29 @@ class ParallelRun(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.roles().count("dispatcher"), 0)
         self.assertIn("fewer than two tasks can start now", result.stdout)
+
+    def test_tight_memory_means_no_lanes_and_no_dispatcher_call_but_the_work_still_gets_done(self):
+        result = self.run_relay(RELAY_MEMORY_FAKE="1024")                 # 1 GB free, 3 GB kept for the person: no lane fits
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("waiting for memory: memory is tight", result.stdout)
+        self.assertIn("one task at a time this round", result.stdout)
+        self.assertEqual(self.roles().count("dispatcher"), 0)             # no AI call is spent planning lanes that cannot start
+        self.assertEqual(self.lane_leftovers(), ([], []))
+        self.assertTrue(any("[x] AUTO" in self.task_text(i) for i in ("T01", "T02", "T03")))
+
+    def test_enough_memory_leaves_parallel_mode_as_it_was(self):
+        result = self.run_relay(RELAY_MEMORY_FAKE="12000")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("waiting for memory", result.stdout)
+        self.assertEqual(self.roles().count("dispatcher"), 1)
+        self.assertEqual(len([s for s in self.subjects() if s.startswith("relay: merge")]), 2)
+
+    def test_the_floor_can_be_set_in_the_settings(self):
+        self.settings({"memoryFloorMB": 0})                               # 0 turns the guard off
+        result = self.run_relay(RELAY_MEMORY_FAKE="1024")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("waiting for memory", result.stdout)
+        self.assertEqual(self.roles().count("dispatcher"), 1)
 
     def test_one_available_builder_means_serial(self):
         self.settings({"parallel": {"workers": ["codex"]}})
