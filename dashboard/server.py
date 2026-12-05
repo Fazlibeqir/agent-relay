@@ -948,6 +948,19 @@ class Handler(BaseHTTPRequestHandler):
                                          str(body.get("revision", "")))
         return {"ok": False, "error": "unknown request"}
 
+    def _talk_stream(self, p):
+        """Server-sent events for a Talk reply: one `data: {...}` line per change, then the connection closes. A page that cannot use it asks /api/council/talk/poll instead."""
+        from urllib.parse import parse_qs, urlsplit
+        job = (parse_qs(urlsplit(p).query).get("job") or [""])[0]
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream; charset=utf-8"); self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Connection", "close"); self.end_headers()
+        self.close_connection = True
+        try:
+            for state in council.talk_events(job):
+                self.wfile.write(b": beat\n\n" if state is None else ("data: " + json.dumps(state) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError): pass
+
     def _council_get(self, p):
         from urllib.parse import parse_qs, urlsplit
         u = urlsplit(p); q = parse_qs(u.query); one = lambda k: (q.get(k) or [""])[0]
@@ -1441,6 +1454,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply({"native": Handler.on_notify is not None, "shownAt": Handler.native_notification_shown_at})
             if p == "/api/project/recent": return reply({"ok": True, "projects": appapi.recent_projects(self.relay)})
             if p == "/api/project/windows": return reply({"supported": Handler.on_open_project is not None})
+            if p.startswith("/api/council/talk/stream?") and self.relay is not None: return self._talk_stream(p)
             if p.startswith("/api/council/"): return reply(self._council_get(p))
             if p == "/council.js": return self._send(200, (HERE / "council.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/review.js": return self._send(200, (HERE / "review.js").read_bytes(), "text/javascript; charset=utf-8")

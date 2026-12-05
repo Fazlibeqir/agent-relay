@@ -397,6 +397,28 @@ function tkWavBytes(samples,rate){                      // 16 bit mono PCM in a 
   v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
   for(let i=0;i<n;i++){const x=Math.max(-1,Math.min(1,samples[i]));v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true)}
   return new Uint8Array(buf)}
+/* What is read aloud is not what is shown: ONE cleanup step for the reply as it streams in and for the finished reply (so both are spoken the same way). The text on the screen is
+   never changed. Formatting marks, code blocks, raw addresses and decorative symbols are dropped; link labels, words inside brackets, numbers, task ids, names and "not" stay.
+   final=false: the end of the text is still arriving, so a half-written link at the end is held back instead of being read out. A code block that is not closed is code, too. */
+function tkSpeechText(text,final){
+  let t=String(text).replace(/\r/g,"");
+  t=t.replace(/```[\s\S]*?```/g," ").replace(/~~~[\s\S]*?~~~/g," ").replace(/(```|~~~)[\s\S]*$/,"");
+  t=t.replace(/!\[([^\]]*)\]\([^)]*\)/g,"$1").replace(/\[([^\]]+)\]\([^)\s]*(?:\s+"[^"]*")?\)/g,"$1");
+  if(!final)t=t.replace(/!?\[[^\]\n]*\]\([^)\n]*$/,"").replace(/!?\[[^\]\n]*$/,"");
+  t=t.replace(/(?:https?:\/\/|www\.)[^\s)>\]]+/gi,"");
+  t=t.replace(/(?<![\w.:])(?:[A-Za-z]:)?(?:[\\/][\w.\-]+){2,}[\\/]?/g,m=>{const p=m.split(/[\\/]/).filter(Boolean);return p[p.length-1]||""});
+  t=t.replace(/`([^`\n]+)`/g,"$1").replace(/`+/g,"");
+  t=t.replace(/^[ \t]*[|:\-\s]*-[|:\-\s]*$/gm,"").replace(/^[ \t]*\|/gm,"").replace(/\|[ \t]*$/gm,"").replace(/\|/g,", ");
+  t=t.replace(/^[ \t]*#{1,6}[ \t]*/gm,"").replace(/^[ \t]*>[ \t]?/gm,"").replace(/^[ \t]*(?:[-*+•]|\d{1,3}[.)])[ \t]+/gm,"");
+  t=t.replace(/(\*\*|__)(.+?)\1/g,"$2").replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])/g,"$1$2").replace(/(^|[^\w])_(?!\s)([^_\n]+?)_(?![\w])/g,"$1$2").replace(/\*+/g,"");
+  t=t.replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{21FF}\u{2300}-\u{23FF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu,"");
+  t=t.replace(/([^.!?:;,…\s])[ \t]*\n+[ \t]*/g,"$1. ").replace(/\s+/g," ");
+  if(!final)t=t.replace(/\s*\([^()]{0,200}$/,"");                                      // a bracket still open at the end: wait for it to close, or it would be read differently than the finished reply
+  t=t.replace(/\s*\(([^()]*)\)/g,", $1,").replace(/[()]/g," ");
+  t=t.replace(/(,\s*){2,}/g,", ").replace(/\s+([,.!?…])/g,"$1").replace(/,\s*([.!?…])/g,"$1").replace(/^[\s,.]+/,"").replace(/\.{2,}(?!\.)/g,".").replace(/\s+/g," ");
+  return t.trim()}
+/* The spoken sentences of a reply: the cleaned text cut at . ! ? (not inside 3.5 or v1.2). While streaming, the last piece may still be growing, so the caller speaks all but the last. */
+function tkSpeechParts(text,final){return tkSpeechText(text,final).split(/(?<=[.!?…])\s+/).map(x=>x.trim()).filter(x=>/[\p{L}\p{N}]/u.test(x))}
 function tkSplitSentences(t){                           // the reply is spoken sentence by sentence: the first sentence starts at once and the voice can be cut between sentences
   const parts=String(t).replace(/\s+/g," ").trim().match(/[^.!?\u2026]+[.!?\u2026]*(\s|$)/g)||[String(t)];return parts.map(x=>x.trim()).filter(Boolean)}
 function tkReplyLang(text,fallback){                    // the language of the reply, so the voice matches it
@@ -529,7 +551,7 @@ function tkSpeak(text,done){
   const code=tkReplyLang(text,TK.lang),pick=tkVoice(code),voice=pick.voice;
   if(!voice||!pick.exact)tkVoiceTell(code,!!voice);
   if(!voice){done&&done();return}
-  const parts=tkSplitSentences(String(text).replace(/[*_`#>]/g,""));let i=0,ended=false;
+  const parts=tkSpeechParts(text,true);let i=0,ended=false;
   TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{});
   const finish=()=>{if(ended)return;ended=true;TK.speaking=false;TK.muteUntil=Date.now()+2200;if(TK.mode==="live")post("/api/speech/live/mute",{on:false}).catch(()=>{});done&&done()};
   const next=()=>{if(!TK.speaking||i>=parts.length){finish();return}
@@ -546,7 +568,7 @@ function tkSayNext(){
   if(!voice||!pick.exact)tkVoiceTell(code,!!voice);
   if(!voice){tkSayNext();return}
   if(!TK.speaking){TK.speaking=true;if(TK.mode==="live")post("/api/speech/live/mute",{on:true}).catch(()=>{})}
-  sq.busy=true;const u=new SpeechSynthesisUtterance(s.replace(/[*_`#>]/g,""));u.voice=voice;u.lang=voice.lang;u.rate=0.95;
+  sq.busy=true;const u=new SpeechSynthesisUtterance(s);u.voice=voice;u.lang=voice.lang;u.rate=0.95;
   u.onstart=()=>{if(TK.tm&&TK.tm.spokenMs===null){TK.tm.spokenMs=performance.now()-TK.tm.t0;tkTimingSend()}};
   u.onend=u.onerror=()=>{if(!TK.speaking){sq.q=[];sq.busy=false;return}tkSayNext()};speechSynthesis.speak(u)}
 function tkTimingSend(){const m=TK.tm;if(!m||m.sent||m.textMs===null)return;m.sent=true;post("/api/talk/timing",{ai:m.ai,textMs:m.textMs,spokenMs:m.spokenMs,chars:m.chars,speak:m.spokenMs!==null}).catch(()=>{})}
@@ -559,17 +581,24 @@ async function tkSend(){
   TK.id=st.id;const bubble={role:"ai",text:"",ai:st.ai,streaming:true};TK.msgs.push(bubble);tkLog();
   TK.tm={t0,ai:st.ai||"",textMs:null,spokenMs:null,chars:0,sent:false};         // the time from sending what was said to the first words and the first spoken word, for the Talk timing log
   let spoken=0,j=null,lost=0;const speakingOn=TK.speak&&window.speechSynthesis;
-  for(;;){
-    await sleep(350);
-    try{j=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job));lost=0}catch(e){if(++lost>=20){j={ok:false,done:true,error:"The app stopped answering while the reply was being written."};break}continue}
+  const step=r=>{j=r;                                             // one answer from the AI: shows it, speaks the finished sentences; true when it is over
     if(!j.ok&&!j.done){j.done=true}                                 // an explicit failure is final; only a failed request is retried
     if(j.text&&j.text!==bubble.text){if(TK.tm&&TK.tm.textMs===null)TK.tm.textMs=performance.now()-TK.tm.t0;bubble.text=j.text;tkLog()}
-    if(j.text&&j.ok&&speakingOn){const parts=tkSplitSentences(j.text),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing; checked on every poll, the closing marker can arrive alone
+    if(j.text&&j.ok&&speakingOn){const parts=tkSpeechParts(j.text,!!(j.done||j.complete)),complete=(j.done||j.complete)?parts.length:parts.length-1;       // the last sentence may still be growing; checked on every answer, the closing marker can arrive alone
       for(;spoken<complete;spoken++)tkSayQueue(parts[spoken])}
-    if(j.done)break}
+    return !!j.done};
+  let over=false;
+  if(window.EventSource&&!TK.noStream)over=await new Promise(res=>{                  // the reply as it is written (server-sent events); if that fails, ask again and again below
+    let es,got=false;try{es=new EventSource("/api/council/talk/stream?job="+encodeURIComponent(st.job))}catch(e){res(false);return}
+    es.onmessage=ev=>{let d;try{d=JSON.parse(ev.data)}catch(e){return}got=true;if(step(d)){es.close();res(true)}};
+    es.onerror=()=>{es.close();if(!got)TK.noStream=true;res(false)}});
+  while(!over){
+    await sleep(350);
+    let r;try{r=await get("/api/council/talk/poll?job="+encodeURIComponent(st.job));lost=0}catch(e){if(++lost>=20){r={ok:false,done:true,error:"The app stopped answering while the reply was being written."};step(r);break}continue}
+    over=step(r)}
   TK.busy=false;delete bubble.streaming;if(TK.tm)TK.tm.chars=(j.text||"").length;if(!speakingOn)tkTimingSend();
   if(!j.ok){TK.msgs.splice(TK.msgs.indexOf(bubble),1);tkLog();tkSay(j.error||"The AI did not answer.","bad");if(j.id)TK.id=j.id;if(TK.mode==="live")tkFlushPending();return}
-  if(speakingOn){const parts=tkSplitSentences(j.text);for(;spoken<parts.length;spoken++)tkSayQueue(parts[spoken])}
+  if(speakingOn){const parts=tkSpeechParts(j.text,true);for(;spoken<parts.length;spoken++)tkSayQueue(parts[spoken])}
   tkLog();tkPast();
   const again=()=>{
     if(TK.mode==="live")tkFlushPending();
