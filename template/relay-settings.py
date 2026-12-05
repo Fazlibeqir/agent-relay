@@ -42,6 +42,12 @@ DEFAULTS = {
     # opinion on a rejected task (added to its notes). mode "on" or "off".  max: chores at the same time.  waitMinutes: how long one chore may take.
     "spareChores": {"mode": "on", "issues": True, "rejected": True, "postComments": False, "max": 1, "waitMinutes": 15},
     "fallbackMaxPerDay": 10,
+    # memory and speed (#85, read by relay-memory.py): memoryFloorMB is kept free for the person's own programs (0 = no guard); laneMemoryMB is what one parallel lane needs
+    # ("auto" = what the last lane runs measured, else 1500); godotTimeoutMinutes ends a Godot run (0 = no limit); lowPriority runs the relay and what it starts below normal priority.
+    "memoryFloorMB": 3072,
+    "laneMemoryMB": "auto",
+    "godotTimeoutMinutes": 60,
+    "lowPriority": True,
     # nearLimit: move to the next AI BEFORE one runs out. When Claude or Codex reports a usage window at or above this share (0.9 = 90%) that has not reset yet,
     # the relay tries the other AIs first and uses that one only when none of them can. 0 turns it off. Only what the tool itself reported is used.
     "nearLimit": 0.9,
@@ -103,7 +109,7 @@ def load(path):
         if not isinstance(val, dict):
             problems["errors"].append(f"role {role}: must be an object"); continue
         cfg["roles"][role] = {**cfg["roles"][role], **val} if val.get("provider", cfg["roles"][role].get("provider")) == cfg["roles"][role].get("provider") else dict(val)
-    for k in ("fallbackBuilders", "fallbackMaxPerDay", "idleChores", "nearLimit", "maxRepairs", "maxTaskRounds", "maxStalls", "waitOnLimitMinutes"):
+    for k in ("fallbackBuilders", "fallbackMaxPerDay", "idleChores", "nearLimit", "maxRepairs", "maxTaskRounds", "maxStalls", "waitOnLimitMinutes", "memoryFloorMB", "laneMemoryMB", "godotTimeoutMinutes", "lowPriority"):
         if k in raw: cfg[k] = raw[k]
     fallback_roles = raw.get("fallbackRoles")
     if isinstance(fallback_roles, dict):
@@ -165,6 +171,12 @@ def validate(cfg, problems):
     if not isinstance(fb, list) or any(x not in ["copilot", "opencode", "codex"] + cfg.get("_custom", []) for x in fb): errs.append("fallbackBuilders must be a list of copilot / opencode / codex / custom AIs")
     elif b.get("provider") in fb: problems["warnings"].append(f"builder {b.get('provider')} removed from its own fallback chain")
     if not isinstance(cfg["fallbackMaxPerDay"], int) or not 0 <= cfg["fallbackMaxPerDay"] <= 200: errs.append("fallbackMaxPerDay must be 0-200")
+    for key, lo, hi in (("memoryFloorMB", 0, 65536), ("godotTimeoutMinutes", 0, 480)):
+        v = cfg[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi: errs.append(f"{key} must be a number from {lo} to {hi}")
+    lane = cfg["laneMemoryMB"]
+    if lane != "auto" and (isinstance(lane, bool) or not isinstance(lane, (int, float)) or not 100 <= lane <= 65536): errs.append("laneMemoryMB must be auto or a number from 100 to 65536")
+    if not isinstance(cfg["lowPriority"], bool): errs.append("lowPriority must be true or false")
     for key, lo, hi in (("maxRepairs", 0, 5), ("maxTaskRounds", 1, 20), ("maxStalls", 1, 10), ("waitOnLimitMinutes", 5, 480)):
         v = cfg[key]
         if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi: errs.append(f"{key} must be a whole number from {lo} to {hi}")

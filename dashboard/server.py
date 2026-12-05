@@ -220,7 +220,7 @@ def read_settings(relay):
 
 
 # The keys the AIs & settings page shows and sends. Everything else in relay.settings.json (mode, parallel, copilotMonthlyPremium, ...) is set elsewhere.
-MANAGED_SETTINGS = ("providerLimits", "roles", "fallbackBuilders", "fallbackRoles", "fallbackMaxPerDay", "nearLimit", "maxRepairs", "maxTaskRounds", "maxStalls", "waitOnLimitMinutes", "idleChores", "capabilities", "limits", "models", "approvals", "sideLanes", "spareChores")
+MANAGED_SETTINGS = ("providerLimits", "roles", "fallbackBuilders", "fallbackRoles", "fallbackMaxPerDay", "nearLimit", "maxRepairs", "maxTaskRounds", "maxStalls", "waitOnLimitMinutes", "idleChores", "capabilities", "limits", "models", "approvals", "sideLanes", "spareChores", "memoryFloorMB", "laneMemoryMB", "godotTimeoutMinutes", "lowPriority")
 
 
 def keep_unmanaged_settings(relay, body):

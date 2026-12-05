@@ -66,7 +66,8 @@ class LaneBudget(unittest.TestCase):
             (Path(tmp) / "relay.settings.json").write_text(json.dumps({"memoryFloorMB": 1000, "laneMemoryMB": 2000}))
             self.assertEqual(mem.decide(5, tmp)[0], 2)                # (6000 - 1000) / 2000
             (Path(tmp) / "relay.settings.json").write_text(json.dumps({"memoryFloorMB": "lots", "laneMemoryMB": "auto"}))
-            self.assertEqual(mem.settings(tmp), {"floorMB": 3072, "laneMB": 1500})      # unusable values and "auto" mean the defaults
+            conf = mem.settings(tmp)                                      # unusable values and "auto" mean the defaults
+            self.assertEqual((conf["floorMB"], conf["laneMB"], conf["laneSource"]), (3072, 1500, "default"))
 
     def test_the_command_line_prints_the_count_and_the_sentence(self):
         env = {**os.environ, "RELAY_MEMORY_FAKE": "1024"}
@@ -86,6 +87,175 @@ class LaneBudget(unittest.TestCase):
     def test_the_relay_files_include_the_guard(self):
         import appapi
         self.assertIn("relay-memory.py", appapi.RELAY_FILES)
+
+
+class MeasuredLanes(unittest.TestCase):
+    def record(self, tmp, free_values, lanes):
+        values = iter(free_values)
+        stop = Path(tmp) / "watch.json.stop"
+        calls = []
+
+        def fake_read():
+            try:
+                return {"totalMB": 16384, "freeMB": next(values)}
+            except StopIteration:
+                stop.write_text("")
+                return {"totalMB": 16384, "freeMB": free_values[-1]}
+        with mock.patch.object(mem, "read", fake_read):
+            return mem.watch(Path(tmp) / "watch.json", lanes, nap=lambda _: calls.append(1))
+
+    def test_the_lowest_free_memory_while_lanes_run_becomes_the_size_of_one_lane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            record = self.record(tmp, [9000, 8000, 5000, 6000], 3)
+            self.assertEqual((record["startMB"], record["lowMB"]), (9000, 5000))
+            self.assertEqual(mem.learn(Path(tmp) / "watch.json", tmp), 1333)           # (9000 - 5000) / 3
+            self.assertEqual(mem.settings(tmp)["laneMB"], 1333)
+            self.assertEqual(mem.settings(tmp)["laneSource"], "measured")
+            self.assertFalse((Path(tmp) / "watch.json").exists())                      # the recording is used up
+
+    def test_a_setting_beats_the_measurement_and_a_calm_run_does_not_forget_it_at_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.record(tmp, [9000, 3000], 2)
+            mem.learn(Path(tmp) / "watch.json", tmp)                                    # 3000 per lane
+            self.record(tmp, [9000, 8800], 2)
+            self.assertEqual(mem.learn(Path(tmp) / "watch.json", tmp), 2100)            # 100 measured, but never below 70 % of the old value
+            (Path(tmp) / "relay.settings.json").write_text(json.dumps({"laneMemoryMB": 2500}))
+            self.assertEqual((mem.settings(tmp)["laneMB"], mem.settings(tmp)["laneSource"]), (2500, "setting"))
+
+    def test_nothing_measured_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.record(tmp, [9000, 9000], 2)
+            self.assertIsNone(mem.learn(Path(tmp) / "watch.json", tmp))
+            self.assertIsNone(mem.learned_lane_mb(tmp))
+            self.assertIsNone(mem.learn(Path(tmp) / "missing.json", tmp))
+
+    def test_a_measured_value_is_kept_in_a_sensible_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.record(tmp, [16000, 100], 1)
+            self.assertEqual(mem.learn(Path(tmp) / "watch.json", tmp), 8000)
+
+    def test_priority_follows_the_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(mem.settings(tmp)["lowPriority"])
+            (Path(tmp) / "relay.settings.json").write_text(json.dumps({"lowPriority": False}))
+            self.assertFalse(mem.settings(tmp)["lowPriority"])
+            out = subprocess.run([sys.executable, str(TOOL), "priority", tmp], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(out, "0")
+
+
+class GodotRunTool(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / ".relay").mkdir()
+
+    def conf(self, **kw):
+        (self.root / "relay.settings.json").write_text(json.dumps(kw))
+
+    def test_a_godot_run_goes_through_and_leaves_no_lock(self):
+        with fake(12000):
+            code = mem.godot_run(self.root, [sys.executable, "-c", "raise SystemExit(7)"], say=lambda *_: None)
+        self.assertEqual(code, 7)
+        self.assertFalse((self.root / ".relay" / "godot.lock").exists())
+
+    def test_a_run_that_takes_too_long_is_ended_with_124(self):
+        self.conf(godotTimeoutMinutes=0.03)
+        said = []
+        with fake(12000):
+            started = time.time()
+            code = mem.godot_run(self.root, [sys.executable, "-c", "import time; time.sleep(60)"], say=said.append)
+        self.assertEqual(code, 124)
+        self.assertLess(time.time() - started, 30)
+        self.assertTrue(any("may take at most" in line for line in said))
+        self.assertFalse((self.root / ".relay" / "godot.lock").exists())
+
+    def test_tight_memory_waits_and_then_goes_on_instead_of_stopping_the_relay(self):
+        said, naps, now = [], [], [0.0]
+
+        def nap(seconds):
+            naps.append(seconds)
+            now[0] += seconds
+        with fake(500):
+            code = mem.godot_run(self.root, [sys.executable, "-c", "pass"], say=said.append, nap=nap, clock=lambda: now[0])
+        self.assertEqual(code, 0)
+        self.assertTrue(any("waiting for memory" in line for line in said))
+        self.assertTrue(any("starts anyway" in line for line in said))
+        self.assertGreaterEqual(sum(naps), 600)
+
+    def test_enough_memory_does_not_wait(self):
+        said = []
+        with fake(12000):
+            mem.godot_run(self.root, [sys.executable, "-c", "pass"], say=said.append)
+        self.assertEqual(said, [])
+
+    def test_a_second_run_waits_for_the_first(self):
+        import threading
+        order = []
+        first = [sys.executable, "-c", "import time; time.sleep(2)"]
+        with fake(12000):
+            t = threading.Thread(target=lambda: (mem.godot_run(self.root, first, say=lambda *_: None), order.append("first")))
+            t.start()
+            time.sleep(0.8)
+            self.assertTrue((self.root / ".relay" / "godot.lock").exists())
+            mem.godot_run(self.root, [sys.executable, "-c", "pass"], say=lambda *_: None)
+            order.append("second")
+            t.join()
+        self.assertEqual(order, ["first", "second"])
+
+    def test_a_lock_left_by_a_dead_run_is_broken(self):
+        lock = self.root / ".relay" / "godot.lock"
+        lock.mkdir()
+        (lock / "owner.json").write_text(json.dumps({"pid": 2 ** 22 - 3, "started": time.time()}))       # a process id nobody has
+        with fake(12000):
+            started = time.time()
+            self.assertEqual(mem.godot_run(self.root, [sys.executable, "-c", "pass"], say=lambda *_: None), 0)
+        self.assertLess(time.time() - started, 20)
+
+    def test_a_lock_older_than_its_own_time_limit_is_broken_even_if_the_pid_lives(self):
+        self.conf(godotTimeoutMinutes=1)
+        lock = self.root / ".relay" / "godot.lock"
+        lock.mkdir()
+        (lock / "owner.json").write_text(json.dumps({"pid": os.getpid(), "started": time.time() - 3600}))
+        with fake(12000):
+            self.assertEqual(mem.godot_run(self.root, [sys.executable, "-c", "pass"], say=lambda *_: None), 0)
+
+    def test_the_command_line_runs_a_command_after_two_dashes(self):
+        with fake(12000):
+            r = subprocess.run([sys.executable, str(TOOL), "godot-run", "--root", str(self.root), "--", sys.executable, "-c", "print('godot output')"],
+                               capture_output=True, text=True, env={**os.environ, "RELAY_MEMORY_FAKE": "12000"})
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("godot output", r.stdout)
+
+
+class MemorySettings(unittest.TestCase):
+    def load(self, raw):
+        spec = importlib.util.spec_from_file_location("relay_settings_under_test", ROOT / "template" / "relay-settings.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "relay.settings.json"
+            path.write_text(json.dumps(raw))
+            return module.effective(str(path))
+
+    def test_the_defaults(self):
+        cfg, _problems, ok = self.load({})
+        self.assertTrue(ok)
+        self.assertEqual((cfg["memoryFloorMB"], cfg["laneMemoryMB"], cfg["godotTimeoutMinutes"], cfg["lowPriority"]), (3072, "auto", 60, True))
+
+    def test_good_values_are_kept_and_bad_ones_are_refused(self):
+        cfg, _p, ok = self.load({"memoryFloorMB": 0, "laneMemoryMB": 2000, "godotTimeoutMinutes": 0, "lowPriority": False})
+        self.assertTrue(ok)
+        self.assertEqual((cfg["memoryFloorMB"], cfg["laneMemoryMB"], cfg["lowPriority"]), (0, 2000, False))
+        for bad in ({"memoryFloorMB": -5}, {"laneMemoryMB": "lots"}, {"laneMemoryMB": 10}, {"godotTimeoutMinutes": 9999}, {"lowPriority": "yes"}):
+            self.assertFalse(self.load(bad)[2], bad)
+
+    def test_the_settings_page_has_the_four_controls_and_saves_them(self):
+        html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
+        for needle in ('id="mem_floor"', 'id="mem_lane"', 'id="mem_godot"', 'id="mem_low"', "memoryFloorMB:parseInt", "lowPriority:$(\"#mem_low\").checked"):
+            self.assertIn(needle, html)
+        for key in ("memoryFloorMB", "laneMemoryMB", "godotTimeoutMinutes", "lowPriority"):
+            self.assertIn('"%s"' % key, (ROOT / "dashboard" / "server.py").read_text(encoding="utf-8"))
 
 
 class Overview(unittest.TestCase):
@@ -128,6 +298,21 @@ class ShellGuard(unittest.TestCase):
         self.assertIn("rc=1 allowed=1", self.run_guard(5120, 3))
         self.assertIn("rc=0 allowed=3", self.run_guard(9000, 3))
         self.assertIn("rc=0 allowed=2", self.run_guard(1024, 2, {"memoryFloorMB": 0}))
+
+    def test_a_side_lane_needs_room_for_one_not_two(self):
+        script = 'log() { echo "LOG:$*"; }; round=1; . "%s"; par_memory 2 1; echo "rc=$? allowed=$PAR_ALLOWED"' % (ROOT / "template" / "relay-parallel.sh").as_posix()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "relay-memory.py").write_bytes(TOOL.read_bytes())
+            out = subprocess.run([self.bash, "-c", script], cwd=tmp, env={**os.environ, "RELAY_MEMORY_FAKE": "5120"}, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
+        self.assertIn("rc=0 allowed=1", out)
+
+    def test_measuring_the_lanes_leaves_nothing_behind(self):
+        script = 'log() { echo "LOG:$*"; }; round=1; . "%s"; par_watch_start 2; sleep 1; par_watch_end; ls .relay' % (ROOT / "template" / "relay-parallel.sh").as_posix()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "relay-memory.py").write_bytes(TOOL.read_bytes())
+            out = subprocess.run([self.bash, "-c", script], cwd=tmp, env={**os.environ, "RELAY_MEMORY_FAKE": "9000"}, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn("mem-watch", out.stdout)
 
     def test_par_memory_logs_the_reason_and_stays_quiet_when_nothing_is_held_back(self):
         self.assertIn("LOG:round 1 — parallel: waiting for memory", self.run_guard(1024, 3))

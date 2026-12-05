@@ -8,15 +8,19 @@ Free memory is the smaller of free RAM and free commit charge (Windows `GlobalMe
 - Before the dispatcher is asked (so no AI call is spent on lanes that cannot start): fewer than two lanes fit -> the round runs one task at a time and logs `waiting for memory: memory is tight (...)`.
 - Two or more fit but not all: the plan is cut to the lanes that fit, the others are planned again in a later round.
 - Overview shows a "Short of memory" line while a recent round was held back.
-- Settings in `relay.settings.json`: `memoryFloorMB` (default 3072, `0` turns the guard off) and `laneMemoryMB` (default 1500; `"auto"` currently means that default).
+- Settings in `relay.settings.json`: `memoryFloorMB` (default 3072, `0` turns the guard off) and `laneMemoryMB` (`"auto"` = measured, default 1500 until measured; or a number).
 - The serial relay (one task at a time) is never held back by this guard.
 
 ## Godot runs started from the Tests tab (`testruns.py`)
-A command that names `godot` is guarded: one at a time across projects, only while free memory is above the floor (refused with the numbers and the setting to change), at below-normal priority (Windows priority class, Linux nice 5), inside a Windows Job Object (the OS ends the tree if the app dies; closed when the run ends), and ended after `godotTimeoutMinutes` (default 30, `0` = no limit; shown as "Ended" on the Tests tab). Other test commands are unchanged.
+A command that names `godot` is guarded: one at a time across projects, only while free memory is above the floor (refused with the numbers and the setting to change), at below-normal priority (Windows priority class, Linux nice 5), inside a Windows Job Object (the OS ends the tree if the app dies; closed when the run ends), and ended after `godotTimeoutMinutes` (default 60, `0` = no limit; shown as "Ended" on the Tests tab). Other test commands are unchanged.
 
-## Not done (so #85 stays open)
-- **Auto from measured peaks**: `laneMemoryMB: "auto"` is the fixed default 1500 MB. #83's per-tag peaks are totals over all processes of a kind, not per lane, so they are not used automatically; set `laneMemoryMB` by hand from `perfsample.py peaks`.
-- **Lower priority and a Job Object for the relay's own AI children and encoders**: the relay's scripts start those from bash; nothing here changes how they are started.
-- **Side lanes and the relay's own test command** (including Godot started by the relay) are not guarded; only the parallel round and the Tests tab are.
-- **A UI for the two settings** (edit `relay.settings.json`).
-- **The measurement** (3 lanes plus Godot with the browser open, no page-file growth in the sampler) was not run. Tested: the lane arithmetic with a fake reader, the shell guard, whole relay runs with a fake reader, the Windows priority class and Job Object (real processes), and the Godot limits with real sleeping processes.
+## What the relay itself does (`relay-files.sh`, `relay-parallel.sh`, `relay-memory.py`)
+- **Measured lane size.** While lanes run, `relay-memory.py watch` samples free memory into `.relay/mem-watch.json`; afterwards `learn` stores the largest drop divided by the lanes that ran. With `laneMemoryMB: "auto"` (the default) the next rounds use the measured value (decayed to 70% each round so one heavy round does not stick forever, clamped 300-8000 MB); before anything has been measured the default 1500 is used. A number in the setting always wins over the measurement. The measurement is the machine's total drop, so other programs starting at the same time can make it look larger: it errs on the side of fewer lanes.
+- **Side lanes** (a second builder next to the main one) start only if they fit, and are cut to the number that fits.
+- **Lower priority.** The relay re-starts itself under `nice -n 5` (Windows: below-normal priority class, which its AI children and encoders inherit), so the person's browser and game stay smooth. Setting `lowPriority` (default on); off = normal priority as before.
+- **Godot in the relay's own test command.** A test command that names `godot` runs through `relay-memory.py godot-run`: one Godot run at a time per project (`.relay/godot.lock`, a dead owner or a lock older than the time limit is broken), waits up to 10 minutes for free memory above the floor and then goes on anyway (the relay must not stall forever), and is ended after `godotTimeoutMinutes` (default 60, 0 = no limit; exit code 124). Every other test command is unchanged.
+- **Settings page**: the four settings (floor, lane size, Godot minutes, low priority) are on the settings page.
+
+## Not done
+- **No Job Object around the relay's own process tree, on purpose.** The relay must keep running after the app window is closed, so the OS may not end it with the app. (The Tests tab's Godot runs do have one.)
+- **The measurement itself** (3 lanes plus Godot with the browser open, checking the sampler for page-file growth) was not run on a real project; it needs the owner's machine and a real Godot project. Tested: lane arithmetic and the measured-size learning with a fake reader, the shell guard, whole relay runs with a fake reader, the Windows priority class (real processes, on and off), `godot-run` limits with real sleeping processes, and the Linux memory/nice branches only by reading (not run on Linux).

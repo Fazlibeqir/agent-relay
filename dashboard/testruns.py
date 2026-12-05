@@ -9,7 +9,7 @@ relay is working in the same project: two runs at once would slow each other dow
   .relay/tests-tab-run.log      its output
 
 Godot runs (a command that names godot) are guarded (#85): one at a time across projects, only while free memory is above the floor (memguard), at below-normal priority,
-inside a Windows Job Object (the OS ends the tree if the app dies), and ended after godotTimeoutMinutes (relay.settings.json, default 30, 0 = no limit).
+inside a Windows Job Object (the OS ends the tree if the app dies), and ended after godotTimeoutMinutes (relay.settings.json, default 60, 0 = no limit).
 """
 import json
 import os
@@ -30,7 +30,7 @@ THREADS = {}         # project -> the thread that records how that run ended
 LOCK = threading.Lock()
 GODOT = re.compile(r"godot", re.I)
 GODOT_RUNS = set()     # the projects whose live run is a Godot run
-DEFAULT_GODOT_MINUTES = 30
+DEFAULT_GODOT_MINUTES = 60
 
 
 def _paths(relay):
