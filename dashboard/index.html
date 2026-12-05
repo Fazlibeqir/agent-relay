@@ -1097,21 +1097,31 @@ function renderLive(s){
   else builders=callNode("Builder","builder",true);
   const rows=[];
   /* what else is going on in this project: the relay's own step, an AI plan, a test run from the Tests tab */
-  const actNode=(a,i)=>{const on=!!a.on,out=a.outcome||"",good=out==="done"||out==="passed",bad=out==="failed";
+  const actNode=(a,i,wire)=>{const on=!!a.on,out=a.outcome||"",good=out==="done"||out==="passed",bad=out==="failed";
     const tag={relay:"Relay",plan:"Plan",tests:"Tests"}[a.kind]||a.title||"Activity";
     const el=a.since?fmt(Math.max(0,now-a.since)):"";
     const st=on?`<span class="dot on"></span>${esc(a.kind==="relay"?"working":"running")} · ${el}`:`<span class="mute">${esc(out||"finished")}${el&&!good&&!bad?" · "+el:""}</span>`;
-    let h=node(tag,"",`<div class="who">${esc(a.what||"")}</div><div class="st">${st}</div>${a.detail?`<div class="act">› ${esc(a.detail)}</div>`:""}`,on,"act-"+a.kind+i,good||bad,false,bad?"FAILED":out==="stopped"?"STOPPED":"DONE ✓");
+    let h=node(tag,"",`<div class="who">${esc(a.what||"")}</div><div class="st">${st}</div>${a.detail?`<div class="act">› ${esc(a.detail)}</div>`:""}`,on,"act-"+a.kind+i,good||bad,!!wire,bad?"FAILED":out==="stopped"?"STOPPED":"DONE ✓");
     return bad?h.replace("lv-pill done","lv-pill bad"):h};
-  const acts=(s.activity||[]).map(actNode).join("");
+  const acts=(s.activity||[]).filter(a=>a.kind!=="tests").map((a,i)=>actNode(a,i,false)).join("");
   if(acts)rows.push(`<div class="lv-row">${acts}</div>`);
-  const top=[callNode("Dispatcher","dispatcher",true),callNode("Advisor","advisor",false)].filter(Boolean).join("");
-  if(top)rows.push(`<div class="lv-row">${top}</div>`);
-  if(builders)rows.push(`<div class="lv-row">${builders}</div>`);
-  const rev=callNode("Reviewer","reviewer",true);if(rev)rows.push(`<div class="lv-row">${rev}</div>`);
+  /* every part of the flow is always on screen, so it is clear what is idle and what is working: the dispatcher chooses, the builders build, the tests run, the reviewer reads */
+  const idle=(tag,text,wire)=>node(tag,"",`<div class="who mute">${esc(text)}</div>`,false,"idle-"+tag,false,wire);
+  const top=[callNode("Dispatcher","dispatcher",true)||idle("Dispatcher","Chooses the next task",true),callNode("Advisor","advisor",false)].filter(Boolean).join("");
+  rows.push(`<div class="lv-row">${top}</div>`);
+  rows.push(`<div class="lv-row">${builders||idle("Builder","Waiting for a task",true)}</div>`);
+  /* the tests sit between the builders and the reviewer: lit while the relay runs them after a build, or while a run from the Tests tab is going */
+  const tabRun=(s.activity||[]).find(a=>a.kind==="tests"),suiteOn=!!s.alive&&(ph0.kind==="BASELINE"||ph0.kind==="SUITE");
+  let testsNode;
+  if(suiteOn){const c=ph0.checks||{},det=c.label?c.label+(c.total?" ("+c.done+" of "+c.total+")":""):"";
+    testsNode=node("Tests","",`<div class="who">${ph0.kind==="BASELINE"?"Baseline test run":"Test suite"}</div><div class="st"><span class="dot on"></span>running · ${fmt(Math.max(0,now-ph0.since))}</div>${det?`<div class="act">› ${esc(det)}</div>`:""}`,true,"tests",false,true)}
+  else if(tabRun)testsNode=actNode(tabRun,0,true);
+  else testsNode=node("Tests","",`<div class="who">Test suite</div><div class="st mute">runs after a builder finishes</div>`,false,"tests",false,true);
+  rows.push(`<div class="lv-row">${testsNode}</div>`);
+  rows.push(`<div class="lv-row">${callNode("Reviewer","reviewer",true)||idle("Reviewer","Reads the finished work",true)}</div>`);
   setLiveHTML(root,rows.length?rows.join(""):'<div class="mute small">Nothing has run yet. Start the relay, a plan or a test run and it shows up here as it works.</div>');
   const sum=$("#lv-sum"),badge=$("#lv-live");
-  if(sum)sum.textContent=!rows.length?"nothing has run yet":(working?working+" working":"all idle")+(finished?" · "+finished+" done":"");
+  if(sum)sum.textContent=(working?working+" working":"all idle")+(finished?" · "+finished+" done":"");
   if(badge)badge.hidden=!working;
   const lines=events.slice(-12).reverse().map(e=>`<div class="${esc(e.kind||"")}">${esc(new Date(e.at*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"}))} ${e.task?esc(e.task)+" · ":""}${esc(e.message||"")}</div>`);
   setLiveHTML("#lv-log",lines.join("")||'<div class="mute">No activity recorded yet.</div>');
