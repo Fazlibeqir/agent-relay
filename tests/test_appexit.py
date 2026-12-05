@@ -27,9 +27,13 @@ def alive(pid):
         return str(pid) in out
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    try:                                              # an ended program nobody has collected yet is a "zombie": it no longer runs
+        with open("/proc/%d/stat" % pid) as handle:
+            return handle.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
 
 
 def gone(pid, seconds=10):
