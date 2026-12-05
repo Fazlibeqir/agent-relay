@@ -87,7 +87,7 @@ par_lane_handoff() {  # par_lane_handoff <id> <provider>: runs in the lane. A la
   local d="${RELAY_LIVE_DIR:-.}/.relay/handoff"
   mkdir -p "$d" 2>/dev/null || return 0
   handoff_text "$2" . > "$d/$1.md" 2>/dev/null
-  git add -A >/dev/null 2>&1; git diff --cached --binary HEAD > "$d/$1.patch" 2>/dev/null
+  git add -A -- . ":(exclude)$TASK_FILE" ":(exclude)$REVIEW_FILE" ":(exclude)$COMMIT_FILE" ":(exclude).relay-lane-said" >/dev/null 2>&1; git diff --cached --binary HEAD > "$d/$1.patch" 2>/dev/null     # the loop files are the relay's, not the builder's work
   [ -s "$d/$1.patch" ] || rm -f "$d/$1.patch"
   [ -s "$d/$1.md" ] || rm -f "$d/$1.md"
   return 0

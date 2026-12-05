@@ -128,6 +128,27 @@ class Helper(unittest.TestCase):
         self.assertEqual(chores.rejected_next(self.repo), "T07")
 
 
+    def test_the_owners_own_words_since_their_last_approval_are_handed_on(self):
+        items = [{"kind": "fix", "task": "T05", "at": "2026-11-01 10:00", "note": "old complaint"},
+                 {"kind": "approved", "task": "T05", "at": "2026-11-02 10:00", "note": ""},
+                 {"kind": "fix", "task": "T05", "at": "2026-11-03 10:00", "note": "the ball is never touched"},
+                 {"kind": "fix", "task": "T06", "at": "2026-11-03 10:00", "note": "another task"},
+                 {"kind": "next", "task": "T05", "at": "2026-11-04 10:00", "note": ""}]
+        (Path(self.repo) / "OWNER-REQUESTS.json").write_text(json.dumps(items))
+        text = chores.owner_notes(self.repo, "T05")
+        self.assertIn("the ball is never touched", text)
+        self.assertNotIn("old complaint", text)                  # approved since: not a complaint any more
+        self.assertNotIn("another task", text)
+        self.assertEqual(chores.owner_notes(self.repo, "T09"), "")
+        self.assertEqual(chores.owner_notes(self.repo + "/missing", "T05"), "")
+
+    def test_the_owners_words_reach_the_second_opinion_prompt(self):
+        folder = Path(self.repo) / ".relay/lane-feedback"
+        folder.mkdir(parents=True)
+        (folder / "T05.md").write_text("failed reviews: 1\n1. no.\n")
+        (Path(self.repo) / "OWNER-REQUESTS.json").write_text(json.dumps([{"kind": "fix", "task": "T05", "at": "x", "note": "do it with the camera closer"}]))
+        self.assertIn("do it with the camera closer", chores.rejected_prompt(self.repo, "T05"))
+
 class SpareChores(unittest.TestCase):
     for _name in ("git", "commit_relay_scripts", "set_test_command", "settings", "run_relay", "subjects", "roles", "task_text"):
         locals()[_name] = getattr(base.ParallelRun, _name)

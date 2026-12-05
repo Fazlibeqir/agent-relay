@@ -8,6 +8,7 @@
   python relay-chores.py rejected-next <repo>                print the id of the next task whose rejection notes (.relay/lane-feedback/<id>.md) have no second opinion yet
   python relay-chores.py rejected-prompt <repo> <id>         the text for the AI: why was it rejected and what must the next builder do differently
   python relay-chores.py rejected-save <repo> <id> <ai>      the AI's reply on stdin; appended to the task's notes, which reach its next builder
+  python relay-chores.py owner-notes <repo> <id>             what the owner wrote when they rejected the task (printed into the builder's prompt and the lane notes)
   python relay-chores.py claim|release|fail <repo> <kind> <id>   a job being worked on is not handed to a second AI; two results that could not be used end it
 
 The AI works in an empty scratch folder: everything it needs is in the prompt, and only the text between its markers is kept.
@@ -168,7 +169,7 @@ def rejected_prompt(repo, ident):
         "the files and checks that matter, and what to verify before it says it is done. You cannot see the repository: say 'check X' instead of guessing what is in it. At most 250 words, plain text.",
         "Your reply must be in this exact shape. First line: three less-than signs, %s, three greater-than signs, nothing else on that line. Then your text." % ident,
         "Last line: three less-than signs, the word END, three greater-than signs.",
-        "", "--- task %s ---" % ident, task_text(repo, ident), "--- why it was rejected ---", notes])
+        "", "--- task %s ---" % ident, task_text(repo, ident), "--- why it was rejected ---", notes] + (["--- the owner's own words ---", owner_notes(repo, ident)] if owner_notes(repo, ident) else []))
 
 
 def rejected_save(repo, ident, ai, reply):
@@ -179,6 +180,18 @@ def rejected_save(repo, ident, ai, reply):
         fh.write("\nSecond opinion from %s (written while another builder worked; check it against the code before you rely on it):\n%s\n" % (ai, body[:MAX_DRAFT]))
     write_json(done_path(repo, ident), {"size": path.stat().st_size, "by": ai, "at": int(time.time())})
     return True
+
+
+# ------------------------------------------------------------------ the owner's own words about a task
+def owner_notes(repo, ident):
+    """What the owner wrote when they rejected the task (OWNER-REQUESTS.json written by the app): every FIX note since their last approval of it, oldest first. Empty when none."""
+    items = read_json(root(repo) / "OWNER-REQUESTS.json", [])
+    if not isinstance(items, list): return ""
+    mine = [x for x in items if isinstance(x, dict) and x.get("task") == ident and x.get("kind") in ("fix", "approved")]
+    last_ok = max([i for i, x in enumerate(mine) if x["kind"] == "approved"] or [-1])
+    notes = ["- (%s) %s" % (x.get("at", ""), str(x.get("note", "")).strip()) for x in mine[last_ok + 1:] if x["kind"] == "fix" and str(x.get("note", "")).strip()]
+    if not notes: return ""
+    return "OWNER FEEDBACK for %s (the owner rejected it and wrote what is missing: read every point, do what it says, and say in your work how you addressed each one. The owner will watch a NEW clip of the rebuilt task: make sure the task's review scenario shows every point above working, so the clip the relay records after your build proves it):\n%s" % (ident, "\n".join(notes))
 
 
 # ------------------------------------------------------------------ claims
@@ -218,6 +231,9 @@ def main(argv):
         if text is None: return 1
         print(text)
     elif cmd == "rejected-save": return 0 if len(rest) >= 2 and rejected_save(repo, rest[0], rest[1], sys.stdin.read()) else 1
+    elif cmd == "owner-notes":
+        text = owner_notes(repo, rest[0]) if rest else ""
+        if text: print(text)
     elif cmd == "claim" and len(rest) >= 2: claim(repo, rest[0], rest[1])
     elif cmd == "release" and len(rest) >= 2: release(repo, rest[0], rest[1])
     elif cmd == "fail" and len(rest) >= 2: fail(repo, rest[0], rest[1])
