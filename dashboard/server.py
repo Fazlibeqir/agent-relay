@@ -19,6 +19,7 @@ import appapi
 import watchdog
 import launcher
 import appupdate
+import updatetrial
 import services
 import harness
 import phases
@@ -1493,6 +1494,7 @@ class Handler(BaseHTTPRequestHandler):
                 f = self.relay / "OWNER-REVIEW-DIGEST.md"
                 return self._send(200, f.read_text(encoding="utf-8", errors="replace") if f.exists() else "No digest yet.", "text/plain; charset=utf-8")
         except Exception as ex:
+            updatetrial.note_error("%s: %s" % (type(ex).__name__, ex))        # an error in a new version's first minute makes it step aside
             return reply({"error": str(ex)}, 500)
         self._send(404, "not found", "text/plain")
 

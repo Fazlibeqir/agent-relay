@@ -1238,7 +1238,7 @@ let UP={};
 async function refreshUpdate(){
   let u;try{u=await get("/api/update/status")}catch{return}
   UP=u;const bar=$("#updatebar");if(!bar)return;
-  const show=u.supported&&(u.ready||u.state==="downloading"||(u.newer&&u.mode!=="auto")||(u.newer&&u.error));
+  const setAside=u.trial&&u.trial.state==="failed"&&u.trial.recent,show=u.supported&&(u.ready||u.state==="downloading"||setAside||(u.newer&&u.mode!=="auto")||(u.newer&&u.error));
   bar.hidden=!show;
   const go=$("#upgo"),prog=$("#upprog"),notes=$("#upnotes");
   if(show){
@@ -1246,11 +1246,12 @@ async function refreshUpdate(){
     notes.hidden=!u.url;if(u.url){notes.href=u.url;notes.dataset.ext=u.url}
     if(u.ready){$("#upmsg").textContent="Agent Relay "+u.ready+" is ready. You have "+u.current+".";go.textContent="Restart to update";go.hidden=false;go.dataset.act="apply"}
     else if(u.state==="downloading"){$("#upmsg").textContent="Downloading Agent Relay "+u.latest+"…";go.hidden=true}
+    else if(setAside){$("#upmsg").textContent=u.trial.message;go.hidden=true}
     else{$("#upmsg").textContent=(u.error||"Agent Relay "+u.latest+" is available. You have "+u.current+".");go.textContent=u.error?"Try again":"Download";go.hidden=false;go.dataset.act="download"}}
   const cur=$("#upcur");if(cur){cur.textContent="You have version "+u.current+(u.supported?(u.latest&&!u.newer?". This is the newest.":u.newer?". Version "+u.latest+" is available.":"."):". "+(u.note||""));
     document.querySelectorAll('input[name="upmode"]').forEach(r=>{r.checked=r.value===u.mode;r.disabled=!u.supported});
     $("#upcheck").disabled=!u.supported;
-    $("#upstatus").textContent=u.error||(u.checkedAt?"Checked "+new Date(u.checkedAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"")}}
+    $("#upstatus").textContent=u.error||(u.trial&&u.trial.message)||(u.checkedAt?"Checked "+new Date(u.checkedAt*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"")}}
 $("#upgo").onclick=async()=>{
   if($("#upgo").dataset.act==="download"){const r=await post("/api/update/download");UP=r;refreshUpdate();return}
   const ok=await RelayDialog.ask({heading:"Restart to update?",detail:"Agent Relay "+UP.ready+" opens and this window closes. A relay that is running keeps running. Other open project windows stay on the old version until you close and reopen them.",action:"Restart"});

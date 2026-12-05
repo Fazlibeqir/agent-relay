@@ -12,6 +12,7 @@ import hashlib, json, os, pathlib, re, shutil, subprocess, sys, tarfile, tempfil
 
 import about
 import appapi
+import updatetrial
 
 API = "https://api.github.com/repos/Fazlibeqir/agent-relay/releases/latest"
 DOWNLOAD_PREFIX = about.REPO_URL + "/releases/download/"
@@ -82,13 +83,18 @@ def check(force=False):
         with LOCK:
             STATE.update(checkedAt=time.time(), latest=tag.lstrip("v"), url=str(release.get("html_url", ""))[:300],
                          assetUrl=(urls or ("", ""))[0], sumsUrl=(urls or ("", ""))[1], state="idle")
-            if is_newer(STATE["latest"], about.version()) and not urls:
+            if _offered(STATE["latest"]) and not urls:
                 STATE.update(error="The newest release has no file for this computer yet.")
     except Exception as exc:                                         # offline, rate-limited, a bad answer: say so, never crash the app
         with LOCK: STATE.update(state="idle", checkedAt=time.time(), error="Could not check for updates: " + str(exc)[:120])
-    if mode() == "auto" and is_newer(STATE["latest"], about.version()) and STATE["assetUrl"] and not ready_version():
+    if mode() == "auto" and _offered(STATE["latest"]) and STATE["assetUrl"] and not ready_version():
         download()
     return status()
+
+
+def _offered(version):
+    """A newer version that did not fail its first start here (see updatetrial.py)."""
+    return is_newer(version, about.version()) and str(version) not in updatetrial.bad()
 
 
 def _verified():
@@ -110,7 +116,7 @@ def ready_version():
     """The newest verified update that is newer than the running app, or ''."""
     best = ""
     for v in _verified():
-        if is_newer(v, about.version()) and (not best or is_newer(v, best)): best = v
+        if _offered(v) and (not best or is_newer(v, best)): best = v
     return best
 
 
@@ -118,10 +124,10 @@ def status():
     with LOCK:
         ready = ready_version()
         latest = STATE["latest"]
-        newer = is_newer(latest, about.version()) or bool(ready)
+        newer = _offered(latest) or bool(ready)
         return {"supported": supported(), "current": about.version(), "mode": mode(), "state": STATE["state"], "latest": ready or latest,
                 "newer": newer, "ready": ready, "progress": STATE["progress"], "error": STATE["error"], "url": STATE["url"],
-                "checkedAt": STATE["checkedAt"], "note": "" if supported() else "This copy runs from source. Update it with git pull."}
+                "checkedAt": STATE["checkedAt"], "trial": updatetrial.summary(), "note": "" if supported() else "This copy runs from source. Update it with git pull."}
 
 
 def _fetch_file(url, dest, limit):
@@ -205,7 +211,7 @@ def _run_download():
 def download():
     """Start downloading the newest release in the background. Safe to call twice."""
     with LOCK:
-        if not supported() or STATE["state"] == "downloading" or not STATE["assetUrl"] or not is_newer(STATE["latest"], about.version()): return status()
+        if not supported() or STATE["state"] == "downloading" or not STATE["assetUrl"] or not _offered(STATE["latest"]): return status()
         if ready_version() or not _claim(): return status()      # another open window is already downloading it
         STATE.update(state="downloading", progress=0, error="")
     threading.Thread(target=_run_download, daemon=True).start()
@@ -240,13 +246,15 @@ def relaunch(project=""):
     if not ready: return False, "No verified update is ready."
     exe = _verified()[ready]
     args = [exe] + (["--relay", str(project)] if project else [])
+    updatetrial.begin(ready, project)                                     # the old version stays until the new one has started cleanly
     try:
         flags = (0x00000008 | 0x00000200) if os.name == "nt" else 0       # detached, so it outlives this window
         subprocess.Popen(args, cwd=str(pathlib.Path(exe).parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=flags, start_new_session=(os.name != "nt"))
     except OSError as exc:
+        updatetrial.clear()
         return False, "The new version could not be started: " + str(exc)[:120]
-    return True, "Version " + ready + " is starting. Other open project windows stay on the old version until you close and reopen them."
+    return True, "Version " + ready + " is starting. The old version is removed once it has started cleanly. Other open project windows stay on the old version until you close and reopen them."
 
 
 def start_background():
