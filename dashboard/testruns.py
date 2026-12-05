@@ -22,6 +22,7 @@ NAME = re.compile(r"^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,159}$")
 MAX_COMMAND = 2000
 TAIL_BYTES = 30_000
 LIVE = {}            # project -> the running Popen (a run that survived an app restart is reported as ended without a result)
+THREADS = {}         # project -> the thread that records how that run ended
 LOCK = threading.Lock()
 
 
@@ -135,7 +136,9 @@ def status(relay, tail=TAIL_BYTES):
     with LOCK:
         proc = LIVE.get(str(relay))
     running = proc is not None and proc.poll() is None
-    if not running and not run.get("endedAt"):
+    if proc is not None and not running and not run.get("endedAt"):
+        run = dict(run, endedAt=time.time(), exitCode=proc.returncode)                 # it just ended: its result is already known, the file follows in a moment
+    elif not running and not run.get("endedAt"):
         run = dict(run, endedAt=run.get("startedAt"), exitCode=None, lost=True)       # the app was restarted while it ran: the result is not known
     try:
         with log_file.open("rb") as handle:
@@ -193,8 +196,19 @@ def start(relay, mode, test="", relay_running=False):
         handle.close()
         current = _json(run_file)
         _write(run_file, dict(run, stopped=bool(current.get("stopped")), endedAt=time.time(), exitCode=code))
-    threading.Thread(target=finish, daemon=True).start()
+    thread = threading.Thread(target=finish, daemon=True)
+    with LOCK:
+        THREADS[str(relay)] = thread
+    thread.start()
     return {"ok": True, "label": label}
+
+
+def settle(relay, timeout=15):
+    """Wait until the thread that records how the latest run ended has written it (used when the project folder is about to be removed, and by tests)."""
+    with LOCK:
+        thread = THREADS.get(str(relay))
+    if thread is not None:
+        thread.join(timeout)
 
 
 def stop(relay):

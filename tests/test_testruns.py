@@ -22,6 +22,7 @@ class Runs(unittest.TestCase):
         for project in self.temps:
             testruns.stop(project.name)
         for project in self.temps:
+            testruns.settle(project.name)
             project.cleanup()
 
     def project(self, files=None):
