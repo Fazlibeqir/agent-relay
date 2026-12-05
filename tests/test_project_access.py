@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
 import appapi
 
 
-class ProjectAccessTests(unittest.TestCase):
+class AccessFixture(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -31,6 +31,8 @@ class ProjectAccessTests(unittest.TestCase):
             self.addCleanup(substitute.stop)
         self.runtime = appapi.runtime_for(self.project)
 
+
+class ProjectAccessTests(AccessFixture):
     def test_challenge_must_be_read_and_written_and_checks_are_project_local(self):
         def copy_challenge(provider, launcher, folder, prompt, model):
             self.assertEqual(provider, "codex")
@@ -113,3 +115,120 @@ class ProjectAccessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConnectorAndTestChecks(AccessFixture):
+    """Verified access to the project's real resource, the project's test command, and the role-by-tool view."""
+
+    def setUp(self):
+        super().setUp()
+        project_file = self.project / "relay.project.json"
+        data = json.loads(project_file.read_text(encoding="utf-8")) if project_file.exists() else {}
+        data["testCommand"] = "python -m unittest"
+        data["connectorChecks"] = {"notion": {"resource": "https://notion.example/board", "expect": "Project X board", "roles": ["reviewer"]}}
+        project_file.write_text(json.dumps(data), encoding="utf-8")
+
+    def reads_board(self, text):
+        def run(provider, launcher, folder, prompt, model, capability, read_tools):
+            self.assertEqual(capability, "notion")
+            self.assertIn("https://notion.example/board", prompt)
+            self.assertIn("Do not create, edit", prompt)
+            self.assertFalse((folder / "input.txt").exists())
+            (folder / "result.txt").write_text(text, encoding="utf-8")
+            return True
+        return patch.object(appapi, "_run_connector_check", side_effect=run)
+
+    def row(self, role, provider):
+        return next(r for r in appapi.project_access(self.project)["routing"] if r["role"] == role and r["provider"] == provider)
+
+    def test_board_is_read_only_when_the_expected_text_comes_back(self):
+        with self.reads_board("Project X board\nT01 is next"):
+            self.assertTrue(appapi.check_project_access(self.project, "codex", "notion")["passed"])
+        with self.reads_board("I could not open that page"):
+            self.assertFalse(appapi.check_project_access(self.project, "claude", "notion")["passed"])
+        self.assertEqual(self.runtime.connector_status("codex", "notion"), "passed")
+        self.assertEqual(self.runtime.connector_status("claude", "notion"), "failed")
+        self.assertEqual(self.runtime.connector_status("copilot", "notion"), "unchecked")
+        self.assertFalse(list((self.project / ".relay").glob("access-*")))
+        self.assertFalse((self.project / ".relay.lock").exists())
+
+    def test_unknown_connector_is_refused_without_calling_the_ai(self):
+        with patch.object(appapi, "_run_connector_check") as run:
+            self.assertFalse(appapi.check_project_access(self.project, "codex", "slack")["ok"])
+            run.assert_not_called()
+
+    def test_tool_that_cannot_read_the_board_is_skipped_for_the_review_and_still_builds(self):
+        with self.reads_board("Project X board"):
+            appapi.check_project_access(self.project, "codex", "notion")
+        with self.reads_board("nothing"):
+            appapi.check_project_access(self.project, "claude", "notion")
+        self.assertTrue(self.runtime.eligible("reviewer", "codex", "codex-fixture")[0])
+        ok, reason = self.runtime.eligible("reviewer", "claude", "claude-fixture")
+        self.assertFalse(ok)
+        self.assertIn("cannot reach the notion resource", reason)
+        self.assertTrue(self.runtime.eligible("builder", "claude", "claude-fixture")[0])          # the board is only needed by the roles that read it
+        ok, reason = self.runtime.eligible("reviewer", "copilot", "copilot-fixture")
+        self.assertFalse(ok)
+        self.assertIn("missing capabilities: notion", reason)
+
+    def test_routing_shows_passed_failed_and_unchecked_with_the_reason(self):
+        with self.reads_board("Project X board"):
+            appapi.check_project_access(self.project, "codex", "notion")
+        with self.reads_board("nothing"):
+            appapi.check_project_access(self.project, "claude", "notion")
+        with patch.object(appapi, "_run_access_check", side_effect=lambda p, l, folder, *a: (folder / "result.txt").write_bytes((folder / "input.txt").read_bytes()) or True):
+            appapi.check_project_access(self.project, "codex")
+        self.assertEqual(self.row("reviewer", "codex")["status"], "passed")
+        self.assertEqual(self.row("reviewer", "codex")["reason"], "")
+        self.assertEqual(self.row("reviewer", "claude")["status"], "failed")
+        self.assertIn("access check failed", self.row("reviewer", "claude")["reason"])
+        self.assertEqual(self.row("reviewer", "copilot")["status"], "failed")
+        self.assertIn("missing capabilities: notion", self.row("reviewer", "copilot")["reason"])
+        self.assertEqual(self.row("builder", "copilot")["status"], "unchecked")
+        self.assertEqual(self.row("builder", "copilot")["reason"], "")
+        self.assertEqual(appapi.project_access(self.project)["connectors"][0]["id"], "notion")
+
+    def test_passed_only_mode_names_the_connector_check_that_is_missing(self):
+        self.runtime.record_access("codex", self.launcher, True)
+        self.runtime.set_access_policy(True)
+        ok, reason = self.runtime.eligible("reviewer", "codex", "codex-fixture")
+        self.assertFalse(ok)
+        self.assertIn("missing capabilities: notion", reason)
+        with self.reads_board("Project X board"):
+            appapi.check_project_access(self.project, "codex", "notion")
+        self.assertTrue(self.runtime.eligible("reviewer", "codex", "codex-fixture")[0])
+
+    def test_test_command_is_checked_in_the_project_and_forgotten_when_changed(self):
+        self.assertEqual(appapi.project_access(self.project)["tests"]["status"], "unchecked")
+        with patch.object(appapi, "_run_test_command", return_value=(False, "FAILED (failures=2)")) as run:
+            result = appapi.check_project_tests(self.project)
+            self.assertEqual(run.call_args.args[:2], (self.project.resolve(), "python -m unittest"))
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["access"]["tests"]["status"], "failed")
+        self.assertIn("failures=2", result["access"]["tests"]["detail"])
+        with patch.object(appapi, "_run_test_command", return_value=(True, "")):
+            self.assertEqual(appapi.check_project_tests(self.project)["access"]["tests"]["status"], "passed")
+        project_file = self.project / "relay.project.json"
+        data = json.loads(project_file.read_text(encoding="utf-8"))
+        data["testCommand"] = "python -m unittest -v"
+        project_file.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(appapi.project_access(self.project)["tests"]["status"], "unchecked")
+        self.assertFalse((self.project / ".relay.lock").exists())
+
+    def test_test_command_check_needs_a_command_and_a_stopped_relay(self):
+        with patch.object(appapi, "_run_test_command") as run:
+            with patch.object(appapi, "relay_tree", return_value=([17], [17])):
+                self.assertIn("Stop Relay", appapi.check_project_tests(self.project)["error"])
+            project_file = self.project / "relay.project.json"
+            data = json.loads(project_file.read_text(encoding="utf-8"))
+            data["testCommand"] = ""
+            project_file.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIn("no test command", appapi.check_project_tests(self.project)["error"])
+            run.assert_not_called()
+
+    def test_test_command_runner_reports_exit_status(self):
+        passed, _ = appapi._run_test_command(self.project, "exit 0")
+        failed, detail = appapi._run_test_command(self.project, "echo broken >&2; exit 3")
+        self.assertTrue(passed)
+        self.assertFalse(failed)
+        self.assertIn("broken", detail)

@@ -1,6 +1,6 @@
 """Actions behind the app's buttons: check this computer, install tools, create a project, put the relay into it, start and stop it.
 Everything here is local and only reachable from this computer (server.py checks the caller). Standard library only; OS differences live in osops.py."""
-import functools, importlib.util, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, threading, time
+import contextlib, functools, importlib.util, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
 import osops
 
@@ -371,6 +371,17 @@ def access_launcher(provider):
     return osops.which(provider)
 
 
+@contextlib.contextmanager
+def _access_cli_unset():
+    """The runtime compares a tool's checked launcher with RELAY_ACCESS_CLI, which only a running relay sets; the app has no single launcher to compare, so it leaves that out."""
+    saved = os.environ.pop("RELAY_ACCESS_CLI", None)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            os.environ["RELAY_ACCESS_CLI"] = saved
+
+
 def project_access(relay):
     r = pathlib.Path(relay).resolve()
     supported = supports_project_access(r)
@@ -379,11 +390,18 @@ def project_access(relay):
     runtime = runtime_for(r)
     data = runtime.project_access()
     tools = []
+    connectors = runtime.connector_checks()
     for provider, name in ACCESS_TOOLS.items():
         launcher = access_launcher(provider)
         status = runtime.access_status(provider, launcher, data) if launcher else "missing"
-        tools.append({"id": provider, "name": name, "status": status})
-    return {"supported": True, "checkedOnly": data["checkedOnly"], "tools": tools}
+        found = {c: (runtime.connector_status(provider, c, launcher, data) if launcher else "missing") for c in connectors}
+        tools.append({"id": provider, "name": name, "status": status, "connectors": found})
+    # per role and tool: passed / failed / unchecked, and why routing skips a tool. Judged with each tool's launcher as found here.
+    names = {p: n for p, n in ACCESS_TOOLS.items()}
+    with _access_cli_unset():
+        routing = [{**row, "name": names.get(row["provider"], row["provider"])} for row in runtime.routing(list(ACCESS_TOOLS))]
+    return {"supported": True, "checkedOnly": data["checkedOnly"], "tools": tools, "routing": routing, "tests": runtime.tests_status(data),
+            "connectors": [{"id": c, "resource": v["resource"], "roles": v["roles"]} for c, v in connectors.items()]}
 
 
 def _run_access_check(provider, launcher, folder, prompt, model=""):
@@ -425,10 +443,97 @@ def _run_access_check(provider, launcher, folder, prompt, model=""):
         return child.returncode == 0
 
 
-def check_project_access(relay, provider):
+def _run_connector_check(provider, launcher, folder, prompt, model="", capability="", read_tools=()):
+    """Like _run_access_check, but the AI keeps its own connectors (the normal setup) so it can reach the project's real resource, which it is told only to read.
+    Claude Code is limited to the read tools named in the project's settings (or any connector tool when none are named); the others rely on the instruction."""
+    env = None
+    if provider == "codex":
+        args = ["exec", "--sandbox", "workspace-write", "--ephemeral", "-"]
+    elif provider == "claude":
+        allowed = ["Read", "Write", *(read_tools or ["mcp__*"])]
+        args = ["-p", "--permission-mode", "acceptEdits", "--no-session-persistence", "--allowedTools", *allowed]
+    elif provider == "opencode":
+        args = ["run", "--pure", "--model", model, prompt]
+        env = {**os.environ, "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_PERMISSION": json.dumps({
+            "*": "deny", "read": {"*input.txt": "allow"}, "edit": {"*result.txt": "allow"}, "*" + capability + "*": "allow"
+        })}
+        prompt = ""
+    else:
+        args = ["--no-ask-user", "--no-auto-update", "--trust-folder", "--available-tools=view,create,edit,apply_patch",
+                "--allow-tool=read", "--allow-tool=write", "--allow-tool=" + capability, "-p", prompt]
+        env = {**os.environ, "COPILOT_ALLOW_ALL": "false", "COPILOT_ASSISTED_APPROVAL": "false"}
+        if model and model != "auto":
+            args.extend(["--model", model])
+        prompt = ""
+    command = [launcher, *args]
+    if IS_WIN and launcher.lower().endswith((".cmd", ".bat")):
+        command = ["cmd.exe", "/d", "/c", *command]
+    with subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, creationflags=NO_WINDOW) as child:
+        try:
+            child.communicate(prompt.encode("utf-8"), timeout=150)
+        except subprocess.TimeoutExpired:
+            if IS_WIN:
+                subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=10)
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+            return False
+        return child.returncode == 0
+
+
+def _bash():
+    found = shutil.which("bash")
+    if found:
+        return found
+    return osops.glob_first([r"C:\Program Files\Git\usr\bin\bash.exe", r"C:\Program Files\Git\bin\bash.exe"]) if IS_WIN else None
+
+
+def _run_test_command(folder, command, timeout=900):
+    """Run the project's test command in the project (the way the relay does: bash -c). Returns (passed, last output lines)."""
+    bash = _bash()
+    try:
+        done = subprocess.run([bash, "-c", command] if bash else command, shell=not bash, cwd=folder, capture_output=True, text=True, errors="replace",
+                              timeout=timeout, stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return False, "It did not finish within %d minutes." % (timeout // 60)
+    except OSError as exc:
+        return False, "It could not be started: %s" % exc
+    tail = " ".join(((done.stdout or "") + (done.stderr or "")).strip().splitlines()[-3:])
+    return done.returncode == 0, tail[-300:]
+
+
+def check_project_tests(relay):
+    """Does the project's configured test command run here? Needs no AI call; the relay must not be running."""
+    r = pathlib.Path(relay).resolve()
+    if not supports_project_access(r):
+        return {"ok": False, "error": "An access check is unavailable for this project."}
+    runtime = runtime_for(r)
+    status = runtime.tests_status()
+    if not status["configured"]:
+        return {"ok": False, "error": "This project has no test command yet. Set one in the project settings first."}
+    if not runtime.release_stale_lock() or relay_tree(r)[1]:
+        return {"ok": False, "error": "Stop Relay for this project before checking the test command."}
+    runtime.claim(os.getpid())
+    try:
+        passed, detail = _run_test_command(r, status["command"])
+        runtime.record_tests(status["command"], passed, "" if passed else detail)
+        return {"ok": True, "passed": passed, "access": project_access(r)}
+    finally:
+        (r / ".relay.lock/owner.json").unlink()
+        (r / ".relay.lock").rmdir()
+
+
+def check_project_access(relay, provider, capability="repository"):
     r = pathlib.Path(relay).resolve()
     if not supports_project_access(r) or provider not in ACCESS_TOOLS:
         return {"ok": False, "error": "An access check is unavailable for this project or AI tool."}
+    connector = None
+    if capability and capability != "repository":
+        connector = runtime_for(r).connector_checks().get(capability)
+        if not connector:
+            return {"ok": False, "error": "This project does not define an access check for %s." % capability}
     launcher = access_launcher(provider)
     if not launcher:
         return {"ok": False, "error": "Install the AI tool first."}
@@ -450,24 +555,41 @@ def check_project_access(relay, provider):
             folder = pathlib.Path(scratch)
             if _git(folder, "init", "-q", "--template=").returncode:
                 raise ValueError("Relay couldn't prepare a temporary project for the check.")
-            challenge = secrets.token_hex(16)
-            (folder / "input.txt").write_text(challenge, encoding="utf-8")
-            prompt = (
-                "This is a one-step project access check in a disposable folder. Read input.txt. "
-                "Using your file tools, create result.txt containing exactly the text from input.txt. "
-                "Do not open or change other files, use connectors, or commit anything. Then stop."
-            )
-            try:
-                ran = _run_access_check(provider, launcher, folder, prompt, model)
-            except (OSError, subprocess.TimeoutExpired):
-                ran = False
-            output = folder / "result.txt"
-            passed = bool(ran and not output.is_symlink() and output.is_file()
-                          and output.stat().st_size <= 64 and output.read_bytes().strip() == challenge.encode())
+            if connector:
+                prompt = (
+                    "This is a one-step read-only access check in a disposable folder. Using your %s connector, read ONLY this resource: %s\n"
+                    "Then use your file tools to create result.txt in the current folder containing the title of that resource and a short line of its text. "
+                    "Do not create, edit, comment on, move or delete anything in %s. Do not open other files or commit anything. Then stop." % (capability, connector["resource"], capability)
+                )
+                try:
+                    ran = _run_connector_check(provider, launcher, folder, prompt, model, capability, connector.get("readTools") or ())
+                except (OSError, subprocess.TimeoutExpired):
+                    ran = False
+                output = folder / "result.txt"
+                passed = bool(ran and not output.is_symlink() and output.is_file() and output.stat().st_size <= 4000
+                              and connector["expect"].lower() in output.read_text(encoding="utf-8", errors="replace").lower())
+            else:
+                challenge = secrets.token_hex(16)
+                (folder / "input.txt").write_text(challenge, encoding="utf-8")
+                prompt = (
+                    "This is a one-step project access check in a disposable folder. Read input.txt. "
+                    "Using your file tools, create result.txt containing exactly the text from input.txt. "
+                    "Do not open or change other files, use connectors, or commit anything. Then stop."
+                )
+                try:
+                    ran = _run_access_check(provider, launcher, folder, prompt, model)
+                except (OSError, subprocess.TimeoutExpired):
+                    ran = False
+                output = folder / "result.txt"
+                passed = bool(ran and not output.is_symlink() and output.is_file()
+                              and output.stat().st_size <= 64 and output.read_bytes().strip() == challenge.encode())
         after = pathlib.Path(launcher).stat()
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             return {"ok": False, "error": "The AI tool was updated during the check. Try again."}
-        runtime.record_access(provider, launcher, passed)
+        if connector:
+            runtime.record_connector(provider, launcher, capability, passed)
+        else:
+            runtime.record_access(provider, launcher, passed)
         return {"ok": True, "passed": passed, "access": project_access(r)}
     finally:
         (r / ".relay.lock/owner.json").unlink()

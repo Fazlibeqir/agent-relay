@@ -1227,7 +1227,11 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("project") != str(project):
                     return reply({"ok": False, "error": "The open project changed. Try again from its settings."}, 409)
                 if path.endswith("/check"):
-                    result = appapi.check_project_access(project, body.get("provider"))
+                    capability = body.get("capability") or "repository"
+                    if capability == "tests":
+                        result = appapi.check_project_tests(project)
+                    else:
+                        result = appapi.check_project_access(project, body.get("provider"), capability if isinstance(capability, str) else "")
                     return reply(result, 200 if result["ok"] else 409)
                 if not appapi.supports_project_access(project) or not isinstance(body.get("checkedOnly"), bool):
                     return reply({"ok": False, "error": "This project's access setting could not be saved."}, 400)
