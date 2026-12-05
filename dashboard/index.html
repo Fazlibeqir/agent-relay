@@ -60,7 +60,7 @@ h3{font-size:18px;margin:0 0 4px}.pill{padding:2px 10px;border-radius:99px;font-
 .lv-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
 .lv-tag{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
 .lv-pill{font-size:10px;font-weight:800;letter-spacing:.06em;padding:2px 8px;border-radius:999px;white-space:nowrap}
-.lv-pill.on{background:var(--c);color:#fff;animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}.lv-pill.done{background:var(--ok);color:#fff}.lv-pill.idle{background:var(--bar);color:var(--mute)}
+.lv-pill.on{background:var(--c);color:#fff;animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}.lv-pill.done{background:var(--ok);color:#fff}.lv-pill.idle{background:var(--bar);color:var(--mute)}.lv-pill.bad{background:var(--bad);color:#fff}
 .lv-bar{height:7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 14%,transparent);margin-top:7px;overflow:hidden}
 .lv-bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 60%,#fff),var(--c))}
 .lv-bar.over i{background:linear-gradient(90deg,var(--warn),#ff7a45);animation:lvblink 1.2s ease-in-out infinite;animation-delay:var(--ph,0s)}
@@ -1070,7 +1070,7 @@ function renderLive(s){
   const now=Date.now()/1000-off;
   const ph="-"+((Date.now()%2400)/1000).toFixed(2)+"s";            /* every animation shares one 2.4 s clock, so a redraw does not restart the motion */
   let working=0,finished=0;
-  const ICON={Dispatcher:"🧭",Builder:"🔨",Reviewer:"🔍",Advisor:"💡"};
+  const ICON={Dispatcher:"🧭",Builder:"🔨",Reviewer:"🔍",Advisor:"💡",Relay:"⚙️",Plan:"🗺️",Tests:"🧪"};
   const lastCall=role=>{for(let i=calls.length-1;i>=0;i--)if(calls[i].role===role)return calls[i];return null};
   const ago=t=>t?fmt(Math.max(0,now-t))+" ago":"";
   const nameOf=id=>(byId[id]&&byId[id].name)||id||"";
@@ -1096,11 +1096,20 @@ function renderLive(s){
       return node("Builder",l.provider,`<div class="who">${esc(nameOf(l.provider))}${m?` <span class="mute">· ${esc(m)}</span>`:""}</div><div class="st">${st}</div><div class="small mute">${esc(l.task||"")}</div>${act?`<div class="act">› ${esc(act)}</div>`:""}${bar}`,on,"lane-"+l.task,!!l.done,true)}).join("")}
   else builders=callNode("Builder","builder",true);
   const rows=[];
+  /* what else is going on in this project: the relay's own step, an AI plan, a test run from the Tests tab */
+  const actNode=(a,i)=>{const on=!!a.on,out=a.outcome||"",good=out==="done"||out==="passed",bad=out==="failed";
+    const tag={relay:"Relay",plan:"Plan",tests:"Tests"}[a.kind]||a.title||"Activity";
+    const el=a.since?fmt(Math.max(0,now-a.since)):"";
+    const st=on?`<span class="dot on"></span>${esc(a.kind==="relay"?"working":"running")} · ${el}`:`<span class="mute">${esc(out||"finished")}${el&&!good&&!bad?" · "+el:""}</span>`;
+    let h=node(tag,"",`<div class="who">${esc(a.what||"")}</div><div class="st">${st}</div>${a.detail?`<div class="act">› ${esc(a.detail)}</div>`:""}`,on,"act-"+a.kind+i,good||bad,false,bad?"FAILED":out==="stopped"?"STOPPED":"DONE ✓");
+    return bad?h.replace("lv-pill done","lv-pill bad"):h};
+  const acts=(s.activity||[]).map(actNode).join("");
+  if(acts)rows.push(`<div class="lv-row">${acts}</div>`);
   const top=[callNode("Dispatcher","dispatcher",true),callNode("Advisor","advisor",false)].filter(Boolean).join("");
   if(top)rows.push(`<div class="lv-row">${top}</div>`);
   if(builders)rows.push(`<div class="lv-row">${builders}</div>`);
   const rev=callNode("Reviewer","reviewer",true);if(rev)rows.push(`<div class="lv-row">${rev}</div>`);
-  setLiveHTML(root,rows.length?rows.join(""):'<div class="mute small">Nothing has run yet. Start the relay and each AI shows up here as it works.</div>');
+  setLiveHTML(root,rows.length?rows.join(""):'<div class="mute small">Nothing has run yet. Start the relay, a plan or a test run and it shows up here as it works.</div>');
   const sum=$("#lv-sum"),badge=$("#lv-live");
   if(sum)sum.textContent=!rows.length?"nothing has run yet":(working?working+" working":"all idle")+(finished?" · "+finished+" done":"");
   if(badge)badge.hidden=!working;

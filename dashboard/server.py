@@ -26,6 +26,7 @@ import copilot_usage as copilot_quota
 import phone
 import reviewhistory
 import reviewmedia
+import liveactivity
 import testruns
 import testsinfo
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
@@ -467,6 +468,8 @@ def build_state(relay, providers):
     state["requests"] = appapi.list_requests(relay)[-14:]
     state["queue"] = appapi.next_tasks(relay, 5)
     state["runtime"] = appapi.runtime_state(relay)
+    try: state["activity"] = liveactivity.activity(relay, state)
+    except Exception: state["activity"] = []                  # the live view is a courtesy: never let it break the state the page needs
     return state
 
 
