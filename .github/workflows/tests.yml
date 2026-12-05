@@ -1,6 +1,7 @@
 name: Tests
 
-# The whole test suite (about 17 minutes: most of it is the end-to-end relay scripts). It runs here so nobody has to run it on the machine that is building things.
+# The whole test suite, split into six groups that run at the same time on GitHub (about 5 minutes instead of 17, and none of it on the machine that is building things).
+# Groups come from tools/run_tests.py, which balances the slow end-to-end relay tests across them. Each run lists its slowest tests.
 # It runs on every pull request and every push to main, by hand (Actions tab, Run workflow), and as the first gate of the release (release.yml).
 on:
   pull_request:
@@ -13,9 +14,26 @@ permissions:
   contents: read
 
 jobs:
-  suite:
+  plan:
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.groups.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - id: groups
+        run: echo "matrix=$(python tools/run_tests.py --list-shards 6)" >> "$GITHUB_OUTPUT"
+
+  suite:
+    needs: plan
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: group ${{ matrix.id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,8 +44,11 @@ jobs:
           git config --global user.name "Agent Relay tests"
           git config --global user.email "tests@example.invalid"
           git config --global init.defaultBranch main
-      - name: Run the suite
-        run: python -m unittest discover -s tests -v 2>&1 | tail -n 400
-        shell: bash
+      - name: Run this group
+        working-directory: tests
         env:
           PYTHONUNBUFFERED: "1"
+          FILES: ${{ matrix.files }}
+        run: |
+          # shellcheck disable=SC2086
+          python -m unittest --durations 15 $(for f in $FILES; do echo "${f%.py}"; done)

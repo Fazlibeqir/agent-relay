@@ -138,9 +138,32 @@ jobs:
           name: linux
           path: out/*
 
-  release:
-    needs: [windows, linux]
+  # The tests gate the release. If this exact commit already passed them (the push to main that merged it), that result is reused instead of running the suite again.
+  gate:
     if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      green: ${{ steps.check.outputs.green }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          n=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          echo "tests already passed on this commit: $n run(s)"
+          if [ "${n:-0}" -gt 0 ]; then echo "green=true" >> "$GITHUB_OUTPUT"; else echo "green=false" >> "$GITHUB_OUTPUT"; fi
+
+  tests:
+    needs: gate
+    if: needs.gate.outputs.green != 'true'
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    needs: [windows, linux, gate, tests]
+    if: startsWith(github.ref, 'refs/tags/v') && !failure() && !cancelled()
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
