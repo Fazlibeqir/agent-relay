@@ -32,6 +32,8 @@ import testruns
 import testsinfo
 import storageinfo
 import crashreport
+import docconvert
+import planfiles
 import inbox
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
@@ -924,10 +926,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/council/start":
             ux = body.get("kind") == "ux"
             if not ux and body.get("source") == "project" and rel is None: return {"ok": False, "error": "Choose or create a project first."}
-            return council.start(rel, str(body.get("goal", ""))[:4000], str(body.get("source", "project")), str(body.get("drafter", "")), [str(x) for x in (body.get("reviewers") or [])][:6],
-                                 body.get("rounds", 2), models=body.get("models") if isinstance(body.get("models"), dict) else None, remote=str(body.get("remote", ""))[:300],
-                                 notes=str(body.get("notes", ""))[:60000], settings=self._council_settings(), kind="ux" if ux else "plan", app_dir=HERE if ux else None,
-                                 snapshot=str(body.get("snapshot", ""))[:200000])
+            file_ids = [str(x) for x in (body.get("files") or [])][:planfiles.MAX_FILES] if not ux and rel is not None else []
+            started = council.start(rel, str(body.get("goal", ""))[:4000], str(body.get("source", "project")), str(body.get("drafter", "")), [str(x) for x in (body.get("reviewers") or [])][:6],
+                                    body.get("rounds", 2), models=body.get("models") if isinstance(body.get("models"), dict) else None, remote=str(body.get("remote", ""))[:300],
+                                    notes=str(body.get("notes", ""))[:60000], note_paths=planfiles.paths(rel, file_ids) if file_ids else (), settings=self._council_settings(),
+                                    kind="ux" if ux else "plan", app_dir=HERE if ux else None, snapshot=str(body.get("snapshot", ""))[:200000])
+            if started.get("ok") and file_ids: planfiles.consume(rel, file_ids)         # the plan keeps its own copies
+            return started
         if path == "/api/council/talk":
             return council.talk_send(rel, str(body.get("id", "")), str(body.get("text", "")), settings=self._council_settings(), ai=str(body.get("ai", "")))
         if path == "/api/council/talk/start":
@@ -986,6 +991,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._post_gate(): return
         path = self.path
+        if path.startswith("/api/plan/upload") and path.split("?", 1)[0] == "/api/plan/upload":
+            # one file as raw bytes (the name is in the address); it is converted to Markdown and kept for the next plan of this project
+            from urllib.parse import parse_qs, urlsplit
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if self.relay is None:
+                    return self._send(400, json.dumps({"ok": False, "error": "Choose or create a project first."}), "application/json")
+                if self.headers.get("Transfer-Encoding") or not 0 < length <= docconvert.MAX_UPLOAD:
+                    self.close_connection = True
+                    return self._send(413, json.dumps({"ok": False, "error": "Send one file of %d MB or less." % (docconvert.MAX_UPLOAD // 2**20)}), "application/json")
+                self.connection.settimeout(60)
+                data = self.rfile.read(length)
+                name = (parse_qs(urlsplit(path).query).get("name") or [""])[0]
+                result = planfiles.add(self.relay, name, data)
+                return self._send(200 if result["ok"] else 400, json.dumps(result), "application/json")
+            except (ValueError, OSError) as exc:
+                self.close_connection = True
+                return self._send(400, json.dumps({"ok": False, "error": str(exc)}), "application/json")
         if path.startswith("/api/speech/transcribe"):
             from urllib.parse import parse_qs, urlsplit
             try:
@@ -1270,6 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not report: return reply({"ok": False, "error": "That report is gone."}, 404)
                 import webbrowser; webbrowser.open(crashreport.issue_url(report)); crashreport.mark_sent(report["id"])      # opens a filled-in page; the person presses Submit
                 return reply({"ok": True})
+            if path == "/api/plan/upload/remove": return reply({"ok": planfiles.remove(Handler.relay, body.get("id", "")) if Handler.relay else False})
             if path == "/api/reports/remove": return reply({"ok": crashreport.remove(body.get("id", ""))})
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
@@ -1380,6 +1404,11 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/tests/options":
                 if self.relay is None: return reply({"project": False})
                 return reply({"project": True, "config": testruns.config(self.relay), "tests": sorted(set(testruns.discover(self.relay)) | set(testsinfo.known_tests(self.relay)))})
+            if p == "/api/plan/uploads": return reply({"ok": True, "files": planfiles.listing(self.relay) if self.relay else []})
+            if p.startswith("/api/plan/upload/md"):
+                from urllib.parse import parse_qs, urlsplit
+                body_text = planfiles.text(self.relay, (parse_qs(urlsplit(p).query).get("id") or [""])[0]) if self.relay else None
+                return reply({"ok": body_text is not None, "text": (body_text or "")[:60000]})
             if p == "/api/reports": return reply({"reports": crashreport.listing()})
             if p == "/api/inbox": return reply(inbox.issues(self.relay) if self.relay else {"ok": True, "repo": "", "items": [], "note": "Choose a project first."})
             if p == "/reports.js": return self._send(200, (HERE / "reports.js").read_bytes(), "text/javascript; charset=utf-8")

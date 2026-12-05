@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 K="$(pwd)"    # absolute paths: PyInstaller resolves relative ones from the spec folder (.build)
 [ -x .build/venv/bin/python ] && .build/venv/bin/python -c pass 2>/dev/null || python3 -m venv --clear .build/venv
-.build/venv/bin/python -m pip install --quiet --disable-pip-version-check pyinstaller "pywebview[qt]" segno
+.build/venv/bin/python -m pip install --quiet --disable-pip-version-check pyinstaller "pywebview[qt]" segno pypdf
 [ -f VERSION ] || { git describe --tags --always --dirty 2>/dev/null || echo dev; } | sed 's/^v//' > VERSION   # the release build writes it from the tag
 rm -rf dist/AgentRelay
 .build/venv/bin/python -m PyInstaller --noconfirm --onedir --name AgentRelay --distpath dist --workpath .build/work --specpath .build \
