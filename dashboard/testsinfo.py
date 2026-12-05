@@ -72,6 +72,11 @@ def latest_run(rows, gap=1800):
     return rows[start:]
 
 
+def known_tests(relay):
+    """Names of the tests the project's own timings have seen (newest runs last)."""
+    return sorted({r["name"] for r in timings(pathlib.Path(relay)) if r["kind"] == "test"})[:1000]
+
+
 def tests_state(relay, now=None):
     now = time.time() if now is None else now
     if not relay:
@@ -99,6 +104,8 @@ def tests_state(relay, now=None):
     result = next((line for line in reversed(log) if "checks: PASS" in line or "checks: FAIL" in line or "FAILED" in line), "")
     state = {
         "project": True,
+        "path": str(directory),
+        "name": directory.resolve().name,
         "hasData": bool(rows or baseline or summary or log),
         "lastPass": {"at": baseline["at"], "ago": max(0, now - baseline["at"])} if baseline and isinstance(baseline.get("at"), (int, float)) else None,
         "fullSuiteNeeded": flag.exists(),

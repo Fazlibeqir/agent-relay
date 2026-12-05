@@ -26,6 +26,7 @@ import copilot_usage as copilot_quota
 import phone
 import reviewhistory
 import reviewmedia
+import testruns
 import testsinfo
 DEFAULTS = {"BASELINE": 600, "DISPATCH": 360, "BUILD": 900, "SUITE": 600, "REVIEW": 240, "MERGE": 60}
 CHECKS_STORE = None      # where the sizes of past test runs are kept (default: phase-checks.json in the app's data folder); a test points it at a temporary file
@@ -1260,6 +1261,13 @@ class Handler(BaseHTTPRequestHandler):
             if need_project(): return
             if path == "/api/relay/start": return reply(appapi.start_relay(Handler.relay, bool(body.get("saveAside"))))
             if path == "/api/relay/stop": return reply(appapi.stop_relay(Handler.relay))
+            if path == "/api/tests/config":
+                result = testruns.save_config(Handler.relay, body.get("all"), body.get("one"))
+                return reply(result, 200 if result["ok"] else 400)
+            if path == "/api/tests/start":
+                result = testruns.start(Handler.relay, body.get("mode"), body.get("test", ""), appapi.relay_running(Handler.relay))
+                return reply(result, 200 if result["ok"] else 409)
+            if path == "/api/tests/stop": return reply(testruns.stop(Handler.relay))
             if path == "/api/unstick/settings":
                 try: return reply({"ok": True, "minutes": watchdog.set_minutes(body.get("minutes"))})
                 except ValueError as exc: return reply({"ok": False, "error": str(exc)}, 400)
@@ -1351,6 +1359,10 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/models": return reply(with_custom(model_catalog(), self.relay))
             if p == "/api/runtime": return reply(appapi.runtime_state(self.relay))
             if p == "/api/tests": return reply(testsinfo.tests_state(self.relay))
+            if p == "/api/tests/options":
+                if self.relay is None: return reply({"project": False})
+                return reply({"project": True, "config": testruns.config(self.relay), "tests": sorted(set(testruns.discover(self.relay)) | set(testsinfo.known_tests(self.relay)))})
+            if p == "/api/tests/run": return reply(testruns.status(self.relay) if self.relay else {"state": "none"})
             if p == "/tests.js": return self._send(200, (HERE / "tests.js").read_bytes(), "text/javascript; charset=utf-8")
             if p == "/api/project/access":
                 return reply(appapi.project_access(self.relay) if self.relay else {"supported": False})

@@ -1,0 +1,193 @@
+"""Run the project's tests from the Tests tab: everything, or one test.
+
+The commands are the owner's: written on the Tests tab and saved in the project's .relay/tests-tab.json (the app's own file, never a project file).
+They run in the project folder through the system shell, one run at a time, with the output kept in .relay/tests-tab-run.log. A run is refused while the
+relay is working in the same project: two runs at once would slow each other down and can share the same cache and temporary folders.
+
+  .relay/tests-tab.json         {"all": "command", "one": "command with {test}"}
+  .relay/tests-tab-run.json     the latest run: label, command, startedAt, endedAt, exitCode, stopped
+  .relay/tests-tab-run.log      its output
+"""
+import json
+import os
+import pathlib
+import re
+import subprocess
+import threading
+import time
+
+import osops
+
+NAME = re.compile(r"^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_.\-/]{0,159}$")
+MAX_COMMAND = 2000
+TAIL_BYTES = 30_000
+LIVE = {}            # project -> the running Popen (a run that survived an app restart is reported as ended without a result)
+LOCK = threading.Lock()
+
+
+def _paths(relay):
+    base = pathlib.Path(relay) / ".relay"
+    return base / "tests-tab.json", base / "tests-tab-run.json", base / "tests-tab-run.log"
+
+
+def _json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+# Command for one test, by the command that runs them all (the first word(s) of it). {test} is whatever the Run one test box holds.
+ONE_TEST = (("python -m pytest", "python -m pytest -q {test}"), ("python -m unittest", "python -m unittest {test}"), ("npm test", "npm test -- {test}"),
+            ("go test", "go test ./... -run {test}"), ("cargo test", "cargo test {test}"), ("dotnet test", "dotnet test --filter {test}"),
+            ("mvn", "mvn -B test -Dtest={test}"), ("composer test", "composer test -- {test}"))
+TEST_FILES = ("test_*.py", "*_test.py", "*_test.gd", "*.test.js", "*.test.ts", "*.spec.js", "*.spec.ts", "*_test.go", "*Test.java", "*Tests.cs", "test_*.rb", "*_spec.rb")
+SKIP_FOLDERS = {".git", ".godot", ".relay", "node_modules", "venv", ".venv", "__pycache__", "target", "build", "dist", ".agent-relay-worktrees"}
+MAX_FOUND = 600
+
+
+def suggest(relay):
+    """A guess at both commands from the project's own files (the same guess the project setup makes). It is shown, never run until the owner saves or uses it."""
+    import existing
+    try:
+        guess = existing.detect_project(relay)
+    except (OSError, ValueError):
+        guess = {}
+    all_cmd = guess.get("testCommand", "") or ""
+    one = next((template for prefix, template in ONE_TEST if all_cmd.startswith(prefix)), "")
+    return {"all": all_cmd, "one": one, "stack": guess.get("stack", [])}
+
+
+def discover(relay):
+    """Test files of the project (a bounded walk): the names the Run one test box offers. Godot-style *_test.gd are listed by file name, the rest by path."""
+    root, found = pathlib.Path(relay), []
+    for current, folders, files in os.walk(root):
+        folders[:] = sorted(f for f in folders if f not in SKIP_FOLDERS)
+        for name in sorted(files):
+            if any(re.fullmatch(re.escape(p).replace(r"\*", ".*"), name) for p in TEST_FILES):
+                found.append(name if name.endswith("_test.gd") else pathlib.Path(current, name).relative_to(root).as_posix())
+                if len(found) >= MAX_FOUND:
+                    return sorted(set(found))
+    return sorted(set(found))
+
+
+def config(relay):
+    saved = _json(_paths(relay)[0])
+    project = _json(pathlib.Path(relay) / "relay.project.json")
+    guess = suggest(relay)
+    own = project.get("testCommand") if isinstance(project.get("testCommand"), str) and project.get("testCommand").strip() else ""
+    all_cmd = saved["all"] if isinstance(saved.get("all"), str) else own or guess["all"]
+    one = saved["one"] if isinstance(saved.get("one"), str) else guess["one"]
+    return {"all": all_cmd, "one": one, "suggested": not isinstance(saved.get("all"), str) and not isinstance(saved.get("one"), str), "stack": guess["stack"]}
+
+
+def save_config(relay, all_cmd, one_cmd):
+    all_cmd, one_cmd = str(all_cmd or "").strip(), str(one_cmd or "").strip()
+    if len(all_cmd) > MAX_COMMAND or len(one_cmd) > MAX_COMMAND:
+        return {"ok": False, "error": "A command can be at most %d characters." % MAX_COMMAND}
+    if one_cmd and "{test}" not in one_cmd:
+        return {"ok": False, "error": "The command for one test must contain {test}, where the test's name goes."}
+    _write(_paths(relay)[0], {"all": all_cmd, "one": one_cmd})
+    return {"ok": True, **config(relay)}
+
+
+def _alive(pid):
+    return isinstance(pid, int) and pid in osops.process_table()
+
+
+def status(relay, tail=TAIL_BYTES):
+    _, run_file, log_file = _paths(relay)
+    run = _json(run_file)
+    if not run:
+        return {"state": "none"}
+    with LOCK:
+        proc = LIVE.get(str(relay))
+    running = proc is not None and proc.poll() is None
+    if not running and not run.get("endedAt"):
+        run = dict(run, endedAt=run.get("startedAt"), exitCode=None, lost=True)       # the app was restarted while it ran: the result is not known
+    try:
+        with log_file.open("rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - tail))
+            output = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        output = ""
+    state = "running" if running else "stopped" if run.get("stopped") else "lost" if run.get("lost") else "passed" if run.get("exitCode") == 0 else "failed"
+    return {"state": state, "label": run.get("label", ""), "command": run.get("command", ""), "startedAt": run.get("startedAt"), "endedAt": run.get("endedAt"),
+            "exitCode": run.get("exitCode"), "seconds": round((time.time() if running else run.get("endedAt") or time.time()) - (run.get("startedAt") or time.time()), 1),
+            "output": output}
+
+
+def start(relay, mode, test="", relay_running=False):
+    cfg = config(relay)
+    if relay_running:
+        return {"ok": False, "error": "The relay is working in this project. Stop it first: tests run at the same time would slow it down and can use the same cache and temporary folders."}
+    if status(relay)["state"] == "running":
+        return {"ok": False, "error": "A test run is already going. Wait for it or stop it."}
+    if mode == "all":
+        command, label = cfg["all"], "All tests"
+        if not command.strip():
+            return {"ok": False, "error": "Write the command that runs all the tests first (under Commands)."}
+    elif mode == "one":
+        test = str(test or "").strip()
+        if not NAME.match(test):
+            return {"ok": False, "error": "Give the test's name, for example t77_first_touch_trial_test.gd (letters, digits, _ . - only)."}
+        if "{test}" not in cfg["one"]:
+            return {"ok": False, "error": "Write the command that runs one test first (under Commands). It must contain {test}."}
+        command, label = cfg["one"].replace("{test}", test), "One test: " + test
+    else:
+        return {"ok": False, "error": "Unknown kind of run."}
+    _, run_file, log_file = _paths(relay)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    began = time.time()
+    run = {"label": label, "command": command, "startedAt": began, "endedAt": None, "exitCode": None, "stopped": False}
+    _write(run_file, run)
+    handle = open(log_file, "wb")
+    handle.write(("$ " + command + "\n").encode("utf-8"))
+    handle.flush()
+    try:
+        kwargs = {"creationflags": osops.NO_WINDOW} if osops.IS_WIN else {"start_new_session": True}
+        proc = subprocess.Popen(command, shell=True, cwd=str(relay), stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT, **kwargs)
+    except OSError as error:
+        handle.close()
+        _write(run_file, dict(run, endedAt=time.time(), exitCode=-1))
+        return {"ok": False, "error": "Could not start the command: %s" % error}
+    with LOCK:
+        LIVE[str(relay)] = proc
+
+    def finish():
+        code = proc.wait()
+        handle.close()
+        current = _json(run_file)
+        _write(run_file, dict(run, stopped=bool(current.get("stopped")), endedAt=time.time(), exitCode=code))
+    threading.Thread(target=finish, daemon=True).start()
+    return {"ok": True, "label": label}
+
+
+def stop(relay):
+    with LOCK:
+        proc = LIVE.get(str(relay))
+    if proc is None or proc.poll() is not None:
+        return {"ok": False, "error": "No test run is going."}
+    _, run_file, _ = _paths(relay)
+    _write(run_file, dict(_json(run_file), stopped=True))                 # first: the run's end is then recorded as a stop, not a failure
+    rows = osops.process_table()
+    doomed, frontier = {proc.pid}, [proc.pid]
+    while frontier:
+        current = frontier.pop()
+        for row in rows.values():
+            if row["ppid"] == current and row["pid"] not in doomed:
+                doomed.add(row["pid"])
+                frontier.append(row["pid"])
+    for pid in sorted(doomed, reverse=True):
+        osops.kill_pid(pid)
+    return {"ok": True, "killed": sorted(doomed)}
