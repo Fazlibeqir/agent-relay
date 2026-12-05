@@ -5,8 +5,9 @@
 
 Rotation copies the log into relay.log.1.gz (older ones move to .2.gz and so on; beyond --keep they are deleted) and then empties relay.log in place. It is never
 renamed or deleted: the relay's own lines are appended with `>>` and `tee -a` (and a worker may still hold the file open; on Windows a held file cannot be
-renamed), so emptying it in place is the only change that loses nothing. Lines written while the copy runs are copied too: the copy repeats until the file stops
-growing before it is emptied. At most --keep rotated files plus the log itself remain.
+renamed), so emptying it in place is the only change that keeps a writer's open file working. Lines written while the copy runs are copied too: the copy repeats until the file stops
+growing before it is emptied. One window remains: a line a writer appends in the instant between the last size check and the truncation is lost. The relay rotates at the start
+of a round, when no other worker of its own is writing, so it loses nothing there; a rotation from the Storage tab while the relay runs can, rarely, lose a line. At most --keep rotated files plus the log itself remain.
 """
 import gzip
 import json
