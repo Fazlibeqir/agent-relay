@@ -110,13 +110,18 @@ function drawRun(){
     <p id="pl-step" class="big" style="font-size:16px;margin:8px 0" role="status" aria-live="polite">${running?esc(r.step||"Working…"):esc(r.outcome||r.error||"")}</p>
     ${running?`<p class="mute small" style="margin:0 0 6px">${esc(r.drafter)} writes, ${esc((r.reviewers||[]).join(", "))} review. You can leave this page; it keeps going while the app is open.</p>`:""}
     ${r.error?`<p class="bad" role="alert">${esc(r.error)}</p>`:""}
-    ${!running&&r.final?`<div class="small" role="status">${(r.taskTransfers||[]).length
-      ?r.taskTransfers.map((item,index)=>`<p><b>Added to ${esc(item.board)}:</b> ${item.tasks.map(esc).join(", ")}<br><span class="mute" style="overflow-wrap:anywhere">${esc(item.path)}</span>${item.currentDraft?"":"<br>These tasks were already present. Re-adding a plan does not update their descriptions; check them against the latest draft."}<br><button data-task-board="${index}">Open task board</button></p>`).join("")
-      :"<p><b>No task board linked to this plan.</b> Use Add to Tasks to queue its work. If you added it before, open that project's Tasks tab. Saving a plan does not start implementation.</p>"}</div>`:""}
+    ${!running&&r.final&&["done","stopped"].includes(r.state)?(()=>{
+      const added=(r.taskTransfers||[]);
+      return added.length
+        ?`<div class="card" style="margin:10px 0;border-color:var(--ok)" role="status"><b class="ok">✓ The tasks from this plan are in your project</b>${added.map((item,index)=>`<p style="margin:8px 0 0">Added to <b>${esc(item.board)}</b>: ${item.tasks.map(esc).join(", ")}.${item.currentDraft?"":"<br><span class=\"mute\">Some were already there. Adding a plan again does not change their descriptions; check them against the latest draft.</span>"}<br><button class="pri" data-task-board="${index}">Open the task list</button></p>`).join("")}
+          <p class="mute small" style="margin:8px 0 0">Next: open the project, press <b>Start relay</b>, and the relay builds the tasks one by one. Nothing is built until you do.</p></div>`
+        :`<div class="card" style="margin:10px 0;border-color:var(--acc)" role="status"><b>Next step: put this plan's tasks into your project</b>
+          <p class="mute small" style="margin:6px 0 8px">The plan is finished. This turns it into tasks in the project's task list. You see the list and confirm before anything is saved, and nothing is built until you press <b>Start relay</b>.</p>
+          <button class="pri" id="pl-tasks">Add the plan's tasks to the project…</button></div>`})():""}
     ${r.draft&&r.draft.state==="writing"?'<p class="mute small">The first draft is being written…</p>':""}
     ${rounds}
     <div class="row2" style="margin:10px 0">
-      ${running?'<button id="pl-stop">Stop</button>':`<button id="pl-more" ${r.final?"":"disabled"}>One more round</button>${ux?"":'<button id="pl-save" '+(r.final?"":"disabled")+'>Save into the project as PLAN-REVIEW.md</button>'}${r.final&&["done","stopped"].includes(r.state)?'<button id="pl-tasks">Add to Tasks</button>':""}<button id="pl-copy" ${PL.docText?"":"disabled"}>Copy this document</button>`}
+      ${running?'<button id="pl-stop">Stop</button>':`${r.final?'<span class="mute small" style="align-self:center">Optional:</span>':""}<button id="pl-more" ${r.final?"":"disabled"} title="The AIs read the plan again and improve it">Ask the AIs for one more round</button>${ux?"":'<button id="pl-save" '+(r.final?"":"disabled")+' title="Writes the plan text as a file in the project; it does not add tasks">Save the plan text as PLAN-REVIEW.md</button>'}<button id="pl-copy" ${PL.docText?"":"disabled"}>Copy the plan text</button>`}
       <span id="pl-act" class="small" role="status"></span></div>
     ${docs.length?`<div class="row2" role="group" aria-label="Documents" style="margin-bottom:6px">${r.final?`<button data-doc="${esc(r.final)}" class="${PL.doc===r.final?"pri":""}">${ux?"Final findings":"Final plan"}</button>`:""}${docs.filter(d=>d!==r.final).map(d=>`<button data-doc="${esc(d)}" class="${PL.doc===d?"pri":""}">${esc(docLabel(d))}</button>`).join("")}</div>
       <pre class="doc" tabindex="0" aria-label="Document">${esc(PL.docText||"Pick a document above.")}</pre>`:""}
@@ -147,9 +152,9 @@ async function addPlanTasks(run,button){
     }
     const names=preview.entries.slice(0,5).map(item=>item.title).join("\n");
     const more=preview.entries.length-5;
-    const heading=preview.entries.length===1?"Add 1 task?":`Add ${preview.entries.length} tasks?`;
     const target=destination?destination.split(/[\\/]/).filter(Boolean).at(-1):"this project";
-    if(!await RelayDialog.ask({heading,detail:`Save to ${target}.\n\n${names}${more>0?`\n… and ${more} more`:""}`,action:"Add tasks",trigger:button})){
+    const heading=preview.entries.length===1?`Add 1 task to ${target}?`:`Add ${preview.entries.length} tasks to ${target}?`;
+    if(!await RelayDialog.ask({heading,detail:`These go into ${target}'s task list:\n\n${names}${more>0?`\n… and ${more} more`:""}\n\nNothing is built yet. Press Start relay in the project when you want the relay to start on them.`,action:"Add tasks",trigger:button})){
       status.textContent="";return;
     }
     const result=await post("/api/council/tasks",{run,destination,revision:preview.revision});
