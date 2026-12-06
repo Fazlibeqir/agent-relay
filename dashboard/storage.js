@@ -28,15 +28,28 @@ function sgGauge(d){
   return `<div class="grid">${disk}${mem}</div>`;
 }
 
+/* What the look found out about a copy of the project: nothing to lose, every change already in the project, work that exists nowhere else, or kept for another reason. */
+function sgVerdict(x){
+  if(x.verdict==="covered")return ` · <span class="ok">${esc(x.why)}: can go</span>`;
+  if(x.verdict==="unique")return ` · <span class="bad">${esc(x.why)}: work that exists nowhere else</span>`;
+  return x.why?' · <span class="bad">kept: '+esc(x.why)+"</span>":"";
+}
+function sgChanges(x){
+  if(!x.changes||!x.changes.length)return"";
+  const word={modified:"changed",new:"new file",deleted:"removed here"};
+  const rows=x.changes.map(c=>`<li>${c.state==="saved"?'<span class="ok">already in the project</span>':'<span class="bad">only here</span>'} · ${esc(c.file)} <span class="mute">(${word[c.kind]||c.kind})</span></li>`).join("");
+  return `<details style="margin-top:2px"><summary class="small">Show the ${x.changes.length>=60?"first 60 ":""}change${x.changes.length===1?"":"s"}</summary><ul class="small" style="margin:4px 0 0;padding-left:18px">${rows}</ul></details>`;
+}
+
 function sgList(kind,items,opts){
   if(!items.length)return"";
   return `<ul style="list-style:none;margin:8px 0 0;padding:0;max-height:260px;overflow:auto">${items.map((x,i)=>{
     const pick=opts.pick&&(opts.pick===true||opts.pick(x));
     const id=`sg-${kind}-${i}`,key=kind==="copies"?x.path:x.name;
-    return `<li style="display:flex;gap:10px;align-items:center;margin:4px 0">
-      ${pick?`<input type="checkbox" id="${id}" data-kind="${kind}" data-key="${esc(key)}" ${SG.sel[kind]&&SG.sel[kind].has(key)?"checked":""}>`:'<span style="width:13px"></span>'}
-      <label for="${pick?id:""}" style="flex:1;cursor:${pick?"pointer":"default"}" title="${esc(key)}">${esc(x.name)}
-        <span class="mute small">· ${sgAge(x.days)}${x.mentioned?" · still named in the project's notes":""}${x.branch?" · "+esc(x.branch):""}${x.why?' · <span class="bad">kept: '+esc(x.why)+"</span>":""}</span></label>
+    return `<li style="display:flex;gap:10px;align-items:flex-start;margin:4px 0">
+      ${pick?`<input type="checkbox" id="${id}" data-kind="${kind}" data-key="${esc(key)}" ${SG.sel[kind]&&SG.sel[kind].has(key)?"checked":""} style="margin-top:3px">`:'<span style="width:13px"></span>'}
+      <div style="flex:1;min-width:0"><label for="${pick?id:""}" style="cursor:${pick?"pointer":"default"}" title="${esc(key)}">${esc(x.name)}
+        <span class="mute small">· ${sgAge(x.days)}${x.mentioned?" · still named in the project's notes":""}${x.branch?" · "+esc(x.branch):""}${sgVerdict(x)}</span></label>${sgChanges(x)}</div>
       <span class="small" style="width:70px;text-align:right">${sgSize(x.mb)}</span></li>`}).join("")}</ul>`;
 }
 
@@ -48,7 +61,7 @@ function sgDraw(box,d){
   if(!r){body=`<div class="card"><p style="margin:0">${scanning?"Looking for old files. A big project can take a minute.":d.error?'<span class="bad">Could not look: '+esc(d.error)+"</span>":"Nothing has been looked at yet."}</p></div>`}
   else{
     const hint=scanning?'<p class="mute small" role="status" style="margin:0 0 8px">Looking again. What is shown is from the last look.</p>':"";
-    const canCopies=r.copies.items.filter(x=>x.removable).length;
+    const canCopies=r.copies.items.filter(x=>x.removable).length;const canAnyCopy=r.copies.items.filter(x=>x.removable||x.anyway).length;
     const lg=d.log||{bytes:0,logMb:0,mb:0,files:[]};
     body=hint+`
     <div class="card"><b>The relay's log</b>
@@ -62,9 +75,9 @@ function sgDraw(box,d){
         <details style="margin-top:6px"><summary class="small">Show what is in it</summary>${sgList("safe",r.safe.items.slice(0,60),{})}${r.safe.items.length>60?`<p class="mute small">and ${r.safe.items.length-60} more</p>`:""}</details>`
         :'<p class="ok" style="margin:8px 0 0">Nothing to clear.</p>'}</div>
     <div class="card"><b>Old copies of the project</b>
-      <p class="mute small" style="margin:4px 0 0">Extra checkouts of the same project. A copy with changes nobody saved is shown and kept. A copy with none can go: its work is saved on a branch.</p>
-      ${r.copies.items.length?`${sgList("copies",r.copies.items,{pick:x=>x.removable})}
-        <div class="row2" style="margin-top:8px"><button id="sg-copies" ${scanning||!canCopies?"disabled":""}>Remove selected</button>
+      <p class="mute small" style="margin:4px 0 0">Extra checkouts of the same project. Each copy's changes are compared with the project itself, file by file. A copy with no changes, or whose changes are all already in the project, can go. A copy with work that exists nowhere else is shown with its files named and is kept, unless you tick it yourself: its changes are then saved as a patch first.</p>
+      ${r.copies.items.length?`${sgList("copies",r.copies.items,{pick:x=>x.removable||x.anyway})}
+        <div class="row2" style="margin-top:8px"><button id="sg-copies" ${scanning||!canAnyCopy?"disabled":""}>Remove selected</button>
           <button id="sg-copies-all" ${scanning||!canCopies?"disabled":""}>Select all that can go (${sgSize(r.copies.mb)})</button></div>`
         :'<p class="ok" style="margin:8px 0 0">There are none.</p>'}</div>
     <div class="card"><b>Old run evidence</b>
@@ -89,7 +102,8 @@ function sgDraw(box,d){
     wire("#sg-temp",()=>sgClean("temp",r.temp.items.map(x=>x.name),`Clear ${sgSize(r.temp.mb)} of temporary files?`,"Only items over a week old. Anything a program is using right now is skipped."));
     wire("#sg-copies",()=>{const names=[...SG.sel.copies];if(!names.length){SG.msg="Tick the copies to remove first.";sgDraw(box,d);return}
       const mb=r.copies.items.filter(x=>SG.sel.copies.has(x.path)).reduce((a,x)=>a+x.mb,0);
-      sgClean("copies",names,`Remove ${names.length} cop${names.length===1?"y":"ies"} (${sgSize(mb)})?`,"Each one is checked again just before it goes. Their work stays saved on its branch.")});
+      const anyway=r.copies.items.filter(x=>SG.sel.copies.has(x.path)&&x.anyway).map(x=>x.path);
+      sgClean("copies",names,`Remove ${names.length} cop${names.length===1?"y":"ies"} (${sgSize(mb)})?`,(anyway.length?anyway.length+" of them "+(anyway.length===1?"has":"have")+" work that exists nowhere else. Its changes are saved as a patch in the project's work/removed-copies folder first. ":"")+"Each one is checked again just before it goes. Their commits stay saved on their branches.",anyway)});
     wire("#sg-copies-all",()=>{r.copies.items.filter(x=>x.removable).forEach(x=>SG.sel.copies.add(x.path));sgDraw(box,d)});
     wire("#sg-old",()=>{const names=[...SG.sel.old];if(!names.length){SG.msg="Tick the folders to delete first.";sgDraw(box,d);return}
       const mb=r.old.items.filter(x=>SG.sel.old.has(x.name)).reduce((a,x)=>a+x.mb,0),named=r.old.items.filter(x=>SG.sel.old.has(x.name)&&x.mentioned).length;
@@ -99,9 +113,9 @@ function sgDraw(box,d){
   }
 }
 
-async function sgClean(kind,names,heading,detail){
+async function sgClean(kind,names,heading,detail,anyway){
   if(!await RelayDialog.ask({heading,detail,action:"Yes, delete"}))return;
-  const res=await post("/api/storage/clean",{kind,names});
+  const res=await post("/api/storage/clean",{kind,names,anyway:anyway||[]});
   SG.msg=res.ok?`Freed ${sgSize(res.freedMB||0)}.`+((res.failed||[]).length?` Kept ${res.failed.length}: ${res.failed.slice(0,3).join(", ")}.`:""):(res.error||"Could not delete.");
   SG.sel={copies:new Set(),old:new Set()};
   await post("/api/storage/scan",{});

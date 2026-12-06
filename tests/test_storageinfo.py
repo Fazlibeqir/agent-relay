@@ -147,7 +147,7 @@ class Clean(Project):
         self.assertIsNone(st.STATE[str(self.dir)]["result"])
 
 
-class Copies(Project):
+class CopiesBase(Project):
     def setUp(self):
         super().setUp()
         self.main = pathlib.Path(self.temp.name).resolve() / "main"
@@ -170,11 +170,13 @@ class Copies(Project):
                 age(folder, 5)
         return super().look()
 
+
+class Copies(CopiesBase):
     def test_a_copy_with_changes_is_shown_but_kept_and_a_clean_one_can_go_without_losing_its_branch(self):
         r = self.look()
         by = {x["name"]: x for x in r["copies"]["items"]}
         self.assertEqual((by["copy-clean"]["removable"], by["copy-dirty"]["removable"]), (True, False))
-        self.assertIn("not saved", by["copy-dirty"]["why"])
+        self.assertIn("only here", by["copy-dirty"]["why"])
         out = st.clean(self.main, "copies", [str(self.dirty_copy), str(self.clean_copy)], busy=False)
         self.assertTrue(out["ok"])
         self.assertTrue(self.dirty_copy.exists())
@@ -199,6 +201,75 @@ class Copies(Project):
         self.assertNotIn(os.path.normcase(str(self.main)), paths)
         r = st.scan(self.clean_copy)             # opened from a copy: that copy is not offered either, the main one is not removable
         self.assertNotIn(os.path.normcase(str(self.clean_copy)), [os.path.normcase(x["path"]) for x in r["copies"]["items"]])
+
+
+class ChangeCheck(CopiesBase):
+    """A copy with changes is compared with the project: what the project already has can go, work that exists nowhere else is named and kept unless ticked."""
+
+    def row(self, name="copy-dirty"):
+        return {x["name"]: x for x in self.look()["copies"]["items"]}[name]
+
+    def test_changes_that_are_only_in_the_copy_are_named_and_kept(self):
+        row = self.row()
+        self.assertEqual((row["verdict"], row["removable"], row["anyway"], row["onlyHere"]), ("unique", False, True, 1))
+        self.assertEqual(row["changes"], [{"file": "a.txt", "kind": "modified", "state": "only here"}])
+        self.assertIn("only here", row["why"])
+
+    def test_a_copy_whose_changes_are_all_in_the_project_can_go(self):
+        (self.main / "a.txt").write_text("changed and not saved")            # the project got the same change by another route
+        git(self.main, "commit", "-q", "-am", "same change")
+        row = self.row()
+        self.assertEqual((row["verdict"], row["removable"], row["onlyHere"]), ("covered", True, 0))
+        self.assertEqual(row["changes"][0]["state"], "saved")
+        out = st.clean(self.main, "copies", [str(self.dirty_copy)], busy=False)
+        self.assertEqual((out["ok"], out["removed"]), (True, ["copy-dirty"]))
+        self.assertFalse(self.dirty_copy.exists())
+        backups = list((self.main / "work" / "removed-copies").glob("*/changes.patch"))
+        self.assertEqual(len(backups), 1)                                    # even then the change is saved as a patch first
+
+    def test_a_version_of_the_project_that_has_the_added_lines_counts_as_saved(self):
+        (self.dirty_copy / "a.txt").write_text("one\nadded line\n")
+        (self.main / "a.txt").write_text("one\nadded line\nand a later line\n")
+        git(self.main, "commit", "-q", "-am", "later")
+        self.assertEqual(self.row()["verdict"], "covered")
+
+    def test_a_file_the_copy_only_removed_loses_nothing(self):
+        (self.dirty_copy / "a.txt").unlink()
+        row = self.row()
+        self.assertEqual((row["verdict"], row["changes"][0]["kind"]), ("covered", "deleted"))
+
+    def test_a_new_file_that_the_project_does_not_have_is_work_only_here(self):
+        (self.dirty_copy / "a.txt").write_text("one")                         # back to the saved version
+        (self.dirty_copy / "notes.md").write_text("only in the copy")
+        row = self.row()
+        self.assertEqual((row["verdict"], [c["file"] for c in row["changes"] if c["state"] == "only here"]), ("unique", ["notes.md"]))
+
+    def test_generated_folders_do_not_count_as_changes(self):
+        (self.dirty_copy / "a.txt").write_text("one")
+        (self.dirty_copy / ".godot").mkdir()
+        (self.dirty_copy / ".godot" / "cache.bin").write_text("x")
+        self.assertEqual(self.row()["verdict"], "clean")
+
+    def test_ticked_anyway_saves_the_work_as_a_patch_and_new_files_then_removes_the_copy(self):
+        (self.dirty_copy / "notes.md").write_text("only in the copy")
+        self.look()
+        refused = st.clean(self.main, "copies", [str(self.dirty_copy)], busy=False)
+        self.assertEqual(refused["removed"], [])
+        self.assertTrue(self.dirty_copy.exists())
+        self.look()                                                          # a removal makes the list out of date, so look again
+        out = st.clean(self.main, "copies", [str(self.dirty_copy)], busy=False, anyway=[str(self.dirty_copy)])
+        self.assertEqual(out["removed"], ["copy-dirty"])
+        self.assertFalse(self.dirty_copy.exists())
+        folder = next((self.main / "work" / "removed-copies").iterdir())
+        self.assertIn("changed and not saved", (folder / "changes.patch").read_text())
+        self.assertEqual((folder / "new-files" / "notes.md").read_text(), "only in the copy")
+        self.assertIn("side2", git(self.main, "branch", "--list", "side2").stdout)       # its commits stay on their branch
+
+    def test_anyway_never_applies_to_a_copy_that_is_not_listed_as_having_unique_work(self):
+        self.look()
+        out = st.clean(self.main, "copies", [str(self.clean_copy), str(self.dirty_copy)], busy=False, anyway=[str(self.clean_copy)])
+        self.assertEqual(out["removed"], ["copy-clean"])                       # clean: removed normally, no backup folder
+        self.assertFalse((self.main / "work" / "removed-copies").exists())
 
 
 if __name__ == "__main__":

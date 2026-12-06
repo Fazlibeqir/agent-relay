@@ -1357,7 +1357,7 @@ class Handler(BaseHTTPRequestHandler):
                 return reply(result, 200 if result["ok"] else 409)
             if path == "/api/storage/clean":
                 busy = appapi.relay_running(Handler.relay) or testruns.status(Handler.relay).get("state") == "running"
-                result = storageinfo.clean(Handler.relay, body.get("kind"), body.get("names"), busy)
+                result = storageinfo.clean(Handler.relay, body.get("kind"), body.get("names"), busy, body.get("anyway"))
                 return reply(result, 200 if result["ok"] else 409)
             if path == "/api/unstick/settings":
                 try: return reply({"ok": True, "minutes": watchdog.set_minutes(body.get("minutes"))})
