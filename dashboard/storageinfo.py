@@ -5,12 +5,15 @@ a button, and only things the last look listed (a name that was not listed is re
            computer's Temp items over a week old. They are rebuilt on demand.
   old      other folders in work/ over 30 days old and 20 MB or more (run evidence, authoring leftovers). The owner picks which; the ones the project's notes
            still name are marked.
-  copies   git worktrees (extra checkouts of the same project) with no changes at all whose commit is on a branch, so removing the folder loses nothing.
-           One with changes is shown and kept.
+  copies   git worktrees (extra checkouts of the same project). One with no changes whose commit is on a branch can go: nothing is lost. One with changes is
+           checked file by file against the project itself: when every change is already in the project (the same file, or a version that already has the added
+           lines) it can go too, and the table says so. One with work that exists nowhere else is shown with the files named and kept, unless the person ticks
+           "remove anyway", and then its changes are saved as a patch under work/removed-copies/ first.
 
 Looking at a big folder takes a while, so the look runs in the background and the page shows the last result. Nothing runs while the relay works in the project.
 """
 import ctypes
+import datetime
 import os
 import pathlib
 import re
@@ -144,16 +147,96 @@ def worktrees(relay):
     return rows
 
 
+def _git_bytes(path, *args):
+    return subprocess.run(["git", "-C", str(path)] + list(args), capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+
+
+def worktree_changes(path):
+    """(None if it could not be read, else [(kind, file)]) for what a copy has that is not saved: kind is modified, new or deleted. Generated folders are ignored."""
+    status = _git_bytes(path, "status", "--porcelain", "-z", "-uall")
+    if status.returncode:
+        return None
+    out, parts, i = [], status.stdout.decode("utf-8", "replace").split("\0"), 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        code, name = entry[:2], entry[3:]
+        if code[0] in "RC":
+            i += 1                                          # the next item is the name it came from
+        if code == "??":
+            if not name.replace("\\", "/").startswith(GENERATED):
+                out.append(("new", name))
+        elif "D" in code:
+            out.append(("deleted", name))
+        elif code[0] == "A" and code[1] == " ":
+            out.append(("new", name))
+        else:
+            out.append(("modified", name))
+    return out
+
+
+def _lines(data):
+    return data.replace(b"\r\n", b"\n").decode("utf-8", "replace").split("\n")
+
+
+def change_check(relay, path, changes):
+    """Is each change of a copy already in the project? Returns [{file, kind, state}] with state 'saved' (the project has the same file, or a version that already
+    has every line this copy added, or this copy only removed something) or 'only here' (work that exists nowhere else). Compared with the project's checked-out commit."""
+    rows = []
+    for kind, name in changes:
+        git_name = name.replace("\\", "/")
+        here = None
+        file = pathlib.Path(path) / name
+        if kind != "deleted":
+            try:
+                here = file.read_bytes()
+            except OSError:
+                here = None
+        ref = _git_bytes(relay, "show", "HEAD:" + git_name)
+        ref = ref.stdout if ref.returncode == 0 else None
+        if kind == "deleted" or here is None:
+            state = "saved"                                  # taking a file away loses no content
+        elif ref is None:
+            state = "only here"
+        elif here.replace(b"\r\n", b"\n") == ref.replace(b"\r\n", b"\n"):
+            state = "saved"
+        elif b"\0" in here or kind == "new":
+            state = "only here"
+        else:
+            base = _git_bytes(path, "show", "HEAD:" + git_name)
+            known = set(_lines(base.stdout if base.returncode == 0 else b"")) | set(_lines(ref))
+            added = [x for x in _lines(here) if x.strip() and x not in known]
+            state = "only here" if added else "saved"        # every line it added is already in the project (or is unchanged)
+        rows.append({"file": name, "kind": kind, "state": state})
+    return rows
+
+
+def assess(relay, path):
+    """What a copy holds and whether it may go: {state, verdict, why, changes, onlyHere}. verdict: clean | covered (all changes already in the project) | unique (work only
+    here) | unsaved-commit (its commit is on no branch) | unknown."""
+    changes = worktree_changes(path)
+    if changes is None:
+        return {"state": "unknown", "verdict": "unknown", "why": "could not be read", "changes": [], "onlyHere": 0}
+    if changes:
+        rows = change_check(relay, path, changes)
+        only = sum(1 for r in rows if r["state"] == "only here")
+        n = len(rows)
+        if only:
+            return {"state": "changes", "verdict": "unique", "why": "%d of %d change%s only here" % (only, n, "" if n == 1 else "s"), "changes": rows[:60], "onlyHere": only}
+        return {"state": "changes", "verdict": "covered", "why": "all %d change%s already in the project" % (n, "" if n == 1 else "s"), "changes": rows[:60], "onlyHere": 0}
+    state, why = worktree_state(path)
+    return {"state": state, "verdict": "clean" if state == "clean" else "unsaved-commit", "why": why, "changes": [], "onlyHere": 0}
+
+
 def worktree_state(path):
     """('clean' | 'changes' | 'unknown', reason). Clean means no tracked change, no stray untracked file, and the commit is on a branch."""
-    status = _git(path, "status", "--porcelain", "-uall")
-    if status.returncode:
+    changes = worktree_changes(path)
+    if changes is None:
         return "unknown", "could not be read"
-    lines = [x for x in status.stdout.splitlines() if x.strip()]
-    tracked = [x for x in lines if not x.startswith("??")]
-    stray = [x[3:] for x in lines if x.startswith("??") and not x[3:].replace("\\", "/").startswith(GENERATED)]
-    if tracked or stray:
-        return "changes", "%d change%s not saved" % (len(tracked) + len(stray), "" if len(tracked) + len(stray) == 1 else "s")
+    if changes:
+        return "changes", "%d change%s not saved" % (len(changes), "" if len(changes) == 1 else "s")
     head = _git(path, "rev-parse", "HEAD").stdout.strip()
     if not _git(path, "symbolic-ref", "-q", "HEAD").stdout.strip() and not _git(path, "branch", "-a", "--contains", head).stdout.strip():
         return "changes", "its commit is on no branch"
@@ -188,10 +271,11 @@ def scan(relay, now=None):
     copies = []
     for path, b in worktrees(relay):
         wt_roots.add(os.path.normcase(os.path.abspath(path)))
-        state, why = worktree_state(path)
-        row = _row(path, now, path=path, state=state, why=why, branch=(b.get("branch") or "").replace("refs/heads/", ""), removable=state == "clean")
-        if row["removable"] and row["days"] is not None and row["days"] < SAFE_DAYS:       # touched today: somebody may be working in it
-            row["removable"], row["why"] = False, "used today"
+        a = assess(relay, path)
+        row = _row(path, now, path=path, state=a["state"], verdict=a["verdict"], why=a["why"], changes=a["changes"], onlyHere=a["onlyHere"],
+                   branch=(b.get("branch") or "").replace("refs/heads/", ""), removable=a["verdict"] in ("clean", "covered"), anyway=a["verdict"] == "unique")
+        if row["days"] is not None and row["days"] < SAFE_DAYS and (row["removable"] or row["anyway"]):       # touched today: somebody may be working in it
+            row["removable"], row["anyway"], row["verdict"], row["why"] = False, False, "today", "used today"
         copies.append(row)
     try:
         entries = sorted(work.iterdir()) if work.is_dir() else []
@@ -306,8 +390,44 @@ def _remove_tree(path):
     return not os.path.exists(target)
 
 
-def clean(relay, kind, names, busy):
-    """Delete what the owner picked from one tier. `busy` says the relay or a test run is working in the project."""
+BACKUP_LIMIT = 200 * 2**20
+
+
+def backup_copy(relay, path, name):
+    """Saves what a copy has that is not saved (its changes as a patch, its new files as they are) under work/removed-copies/ before it is removed. Returns the folder,
+    or None when it could not be saved completely: then the copy stays."""
+    changes = worktree_changes(path)
+    if changes is None:
+        return None
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    folder = pathlib.Path(relay) / "work" / "removed-copies" / (stamp + "-" + re.sub(r"[^\w.-]", "_", name))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        patch = _git_bytes(path, "diff", "HEAD", "--binary")
+        if patch.returncode:
+            return None
+        (folder / "changes.patch").write_bytes(patch.stdout)
+        total = len(patch.stdout)
+        for kind, rel in changes:
+            if kind != "new":
+                continue
+            src = pathlib.Path(path) / rel
+            if not src.is_file():
+                continue
+            total += src.stat().st_size
+            if total > BACKUP_LIMIT:
+                return None
+            dest = folder / "new-files" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
+    except OSError:
+        return None
+    return folder
+
+
+def clean(relay, kind, names, busy, anyway=None):
+    """Delete what the owner picked from one tier. `busy` says the relay or a test run is working in the project. `anyway` lists copies with work that exists nowhere
+    else that the owner ticked to remove regardless: their changes are saved under work/removed-copies/ first."""
     relay = pathlib.Path(relay)
     if kind not in ("safe", "old", "copies", "temp"):
         return {"ok": False, "error": "Unknown kind of cleanup."}
@@ -332,9 +452,16 @@ def clean(relay, kind, names, busy):
         row = listed[norm(n)]
         if kind == "copies":
             n = row["path"]
-            if not row["removable"] or worktree_state(n)[0] != "clean":      # looked at again right before removing
+            forced = norm(n) in {norm(x) for x in (anyway or []) if isinstance(x, str)}
+            now_ = assess(relay, n)                                               # looked at again right before removing
+            if not (row["removable"] or (forced and row.get("anyway"))) or now_["verdict"] not in (("clean", "covered", "unique") if forced else ("clean", "covered")):
                 failed.append(row["name"] + " (has changes now)")
                 continue
+            if now_["changes"]:
+                saved = backup_copy(relay, n, row["name"])
+                if saved is None:
+                    failed.append(row["name"] + " (its changes could not be saved first)")
+                    continue
             out = _git(relay, "worktree", "remove", "--force", n)
             if out.returncode and os.path.isdir(n):
                 _remove_tree(n)
