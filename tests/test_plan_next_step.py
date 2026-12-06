@@ -9,8 +9,9 @@ JS = (pathlib.Path(__file__).resolve().parent.parent / "dashboard" / "council.js
 class NextStep(unittest.TestCase):
     def test_one_main_button_says_what_it_does(self):
         self.assertEqual(JS.count('id="pl-tasks"'), 1)
-        self.assertIn("Add the plan's tasks to the project", JS)
-        self.assertIn("Next step: put this plan's tasks into your project", JS)
+        self.assertIn("Add the ${what} to the project", JS)
+        self.assertIn("plan's tasks", JS)
+        self.assertIn("Next step: put ", JS)
 
     def test_the_vague_old_label_is_gone(self):
         self.assertNotIn(">Add to Tasks<", JS)
@@ -22,7 +23,7 @@ class NextStep(unittest.TestCase):
         self.assertIn("it does not add tasks", JS)
 
     def test_after_adding_it_says_what_to_do_next(self):
-        self.assertIn("The tasks from this plan are in your project", JS)
+        self.assertIn("The tasks from this plan are", JS)
         self.assertIn("press <b>Start relay</b>", JS)
 
     def test_the_confirmation_names_the_project_and_says_nothing_is_built_yet(self):

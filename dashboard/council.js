@@ -13,7 +13,7 @@ async function drawPlanTab(){
   const aiName=id=>({claude:"Claude",codex:"Codex",copilot:"GitHub Copilot",opencode:"OpenCode"}[id]||id);
   const calls=planCalls(f.reviewers.length,f.rounds);
   box.innerHTML=`
-  <p class="mute" style="margin:0 0 12px">One AI writes the plan, the others read it and say what is missing, what could be better and what cannot be done yet. It repeats until they agree or the round limit is reached. <b>${ux?"Use Add to Tasks to queue findings from a finished review.":"Use Save to keep the draft or Add to Tasks to queue its work."}</b></p>
+  <p class="mute" style="margin:0 0 12px">One AI writes the plan, the others read it and say what is missing, what could be better and what cannot be done yet. It repeats until they agree or the round limit is reached. <b>${ux?"When a review is finished, add its findings to the project as tasks.":"When a plan is finished, add its tasks to the project (the main button under it), or use Save to keep the draft."}</b></p>
   <div class="card">
     <div role="group" aria-label="What to do" class="row2" style="margin-bottom:10px">
       <button class="${ux||talk?"":"pri"}" data-pk="plan" aria-pressed="${!ux&&!talk}">Plan a project</button>
@@ -111,13 +111,13 @@ function drawRun(){
     ${running?`<p class="mute small" style="margin:0 0 6px">${esc(r.drafter)} writes, ${esc((r.reviewers||[]).join(", "))} review. You can leave this page; it keeps going while the app is open.</p>`:""}
     ${r.error?`<p class="bad" role="alert">${esc(r.error)}</p>`:""}
     ${!running&&r.final&&["done","stopped"].includes(r.state)?(()=>{
-      const added=(r.taskTransfers||[]);
+      const added=(r.taskTransfers||[]),what=ux?"findings":"plan's tasks";
       return added.length
-        ?`<div class="card" style="margin:10px 0;border-color:var(--ok)" role="status"><b class="ok">✓ The tasks from this plan are in your project</b>${added.map((item,index)=>`<p style="margin:8px 0 0">Added to <b>${esc(item.board)}</b>: ${item.tasks.map(esc).join(", ")}.${item.currentDraft?"":"<br><span class=\"mute\">Some were already there. Adding a plan again does not change their descriptions; check them against the latest draft.</span>"}<br><button class="pri" data-task-board="${index}">Open the task list</button></p>`).join("")}
+        ?`<div class="card" style="margin:10px 0;border-color:var(--ok)" role="status"><b class="ok">✓ ${ux?"The findings are":"The tasks from this plan are"} in your project</b>${added.map((item,index)=>`<p style="margin:8px 0 0">Added to <b>${esc(item.board)}</b>: ${item.tasks.map(esc).join(", ")}.${item.currentDraft?"":"<br><span class=\"mute\">Some were already there. Adding a plan again does not change their descriptions; check them against the latest draft.</span>"}<br><button class="pri" data-task-board="${index}">Open the task list</button></p>`).join("")}
           <p class="mute small" style="margin:8px 0 0">Next: open the project, press <b>Start relay</b>, and the relay builds the tasks one by one. Nothing is built until you do.</p></div>`
-        :`<div class="card" style="margin:10px 0;border-color:var(--acc)" role="status"><b>Next step: put this plan's tasks into your project</b>
-          <p class="mute small" style="margin:6px 0 8px">The plan is finished. This turns it into tasks in the project's task list. You see the list and confirm before anything is saved, and nothing is built until you press <b>Start relay</b>.</p>
-          <button class="pri" id="pl-tasks">Add the plan's tasks to the project…</button></div>`})():""}
+        :`<div class="card" style="margin:10px 0;border-color:var(--acc)" role="status"><b>Next step: put ${ux?"these findings":"this plan's tasks"} into your project</b>
+          <p class="mute small" style="margin:6px 0 8px">This is finished. This turns it into tasks in the project's task list. You see the list and confirm before anything is saved, and nothing is built until you press <b>Start relay</b>.</p>
+          <button class="pri" id="pl-tasks">Add the ${what} to the project…</button></div>`})():""}
     ${r.draft&&r.draft.state==="writing"?'<p class="mute small">The first draft is being written…</p>':""}
     ${rounds}
     <div class="row2" style="margin:10px 0">
