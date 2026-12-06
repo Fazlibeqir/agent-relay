@@ -294,15 +294,30 @@ def tailscale_serve(on):
     return {"ok": False, "error": "Tailscale did not start serving: " + " ".join((out or "no answer").split())[:300]}
 
 
+def _exclusive_server():
+    """A server that owns its port alone. On Windows the usual address-reuse setting lets a second Agent Relay window bind the same port too, and then a phone's
+    request goes to either window at random: a pairing code started in one is unknown to the other, so the QR code "does not work". With this, the second window
+    gets a clear error instead and the first keeps answering."""
+    import socket
+    from http.server import ThreadingHTTPServer
+
+    class Exclusive(ThreadingHTTPServer):
+        allow_reuse_address = False
+        def server_bind(self):
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+    return Exclusive
+
+
 def start_listener(handler_cls):
     """Listen on all local network addresses on the phone port. Returns an error message or ""."""
-    from http.server import ThreadingHTTPServer
     if _listener["server"] is not None: return ""
     port = _load()["port"]
     try:
-        srv = ThreadingHTTPServer(("0.0.0.0", port), handler_cls)
+        srv = _exclusive_server()(("0.0.0.0", port), handler_cls)
     except OSError as e:
-        _listener["error"] = "Could not listen on port %s (%s). Another program may be using it." % (port, e.strerror or e)
+        _listener["error"] = "Could not listen on port %s (%s). Phone access may already be on in another Agent Relay window, or another program uses the port." % (port, e.strerror or e)
         return _listener["error"]
     t = threading.Thread(target=srv.serve_forever, name="phone-listener", daemon=True)
     t.start()
